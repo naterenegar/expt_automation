@@ -14,14 +14,14 @@ from PyQt5.QtCore import QObject, pyqtSignal
 from .hardware.mosaic import FRAME_MEMORY_LIMIT
 from .hardware.coolled import lines_by_wavelength
 from .recording import RecordingControl
-from .roi import ROI, roi_mask
+from .roi import ROI, parse_roi_set, set_mask
 
 LOG_DIR = Path.home() / ".dendritic_stim" / "logs"
 
 
 @dataclass
 class Condition:
-    roi: str
+    roi: str          # an ROI name, or a set stimulated together: "3-5,7-9" (masks OR'ed)
     wavelength: int   # LED wavelength in nm (mapped to a pE-800 channel only at run time)
     power: float      # percent
     ntrials: int
@@ -162,25 +162,31 @@ class ExperimentRunner(QObject):
         completed = False
         todo = [i for i, c in enumerate(self.conds) if not c.done]
         try:
-            needed = sorted({self.conds[i].roi for i in todo})
-            missing = [r for r in needed if r not in self.rois]
-            if missing:
-                raise RuntimeError(f"Conditions reference unknown ROIs: {missing}")
+            # each condition's ROI field is an ROI set ("3-5,7-9"): one mask = their OR
+            members, bad = {}, []
+            for spec in dict.fromkeys(self.conds[i].roi for i in todo):
+                try:
+                    members[spec] = parse_roi_set(spec, self.rois)
+                except ValueError as exc:
+                    bad.append(f"'{spec}': {exc}")
+            if bad:
+                raise RuntimeError("Conditions reference unknown ROIs: " + "; ".join(bad))
+            needed = list(members)
             chan = {nm: ch for nm, ch in reversed(lines_by_wavelength(led.wavelengths))}
             absent = sorted({self.conds[i].wavelength for i in todo} - set(chan))
             if absent:
                 raise RuntimeError("The LED has no line at " +
                                    ", ".join(f"{nm} nm" for nm in absent))
             use_frame_memory = len(needed) <= FRAME_MEMORY_LIMIT
-            masks = {r: roi_mask(self.rois[r], dmd.width, dmd.height, self.transform)
-                     for r in needed}
+            masks = {r: set_mask([self.rois[n] for n in members[r]], dmd.width, dmd.height,
+                                 self.transform) for r in needed}
             frame_idx = {}
             if use_frame_memory:
-                self.log.emit(f"Uploading {len(needed)} masks to DMD frame memory")
+                self.log.emit(f"Uploading {len(needed)} mask(s) to DMD frame memory")
                 dmd.upload_frames([masks[r] for r in needed])
                 frame_idx = {r: i for i, r in enumerate(needed)}
             else:
-                self.log.emit(f"{len(needed)} ROIs > {FRAME_MEMORY_LIMIT}: using DMD Live mode")
+                self.log.emit(f"{len(needed)} masks > {FRAME_MEMORY_LIMIT}: using DMD Live mode")
             if use_frame_memory:
                 dmd.prepare_frames(self.t.pulse_ms / 1000.0)
             led.all_off()
@@ -210,7 +216,9 @@ class ExperimentRunner(QObject):
                     self.condition_started.emit(i)
                     self.log.emit(f"Condition {i + 1}: ROI {c.roi}, {wl} nm "
                                   f"{c.power:g}% x{c.ntrials}")
-                    info = self._condition_info(run_id, i, ch, self.rois[c.roi], masks[c.roi])
+                    info = self._condition_info(run_id, i, ch,
+                                                [self.rois[n] for n in members[c.roi]],
+                                                masks[c.roi])
                     # the recording starts (and is confirmed running) before any light
                     self.rec.start_condition(i, c, info)
                     w.writerow([datetime.now().isoformat(), time.time(), "record_start",
@@ -281,17 +289,21 @@ class ExperimentRunner(QObject):
                 "led_per_trial": t.led_per_trial}
 
     @staticmethod
-    def _condition_info(run_id, i, ch, roi, mask):
+    def _condition_info(run_id, i, ch, rois, mask):
+        """rois: the condition's ROIs (one, or several stimulated together)."""
         ys, xs = mask.nonzero()
-        meta = {k: v for k, v in (roi.meta or {}).items()
-                if isinstance(v, (str, int, float, bool)) or v is None}
+
+        def one(roi):
+            meta = {k: v for k, v in (roi.meta or {}).items()
+                    if isinstance(v, (str, int, float, bool)) or v is None}
+            return {"name": roi.name, "source": roi.source, "meta": meta,
+                    "vertices_camera": [[round(float(x), 2), round(float(y), 2)]
+                                        for x, y in roi.vertices]}
         return {
             "run_id": run_id,
             "led_channel": ch,
-            "roi_source": roi.source,
-            "roi_meta": meta,
-            "roi_vertices_camera": [[round(float(x), 2), round(float(y), 2)]
-                                    for x, y in roi.vertices],
+            "roi_members": [r.name for r in rois],
+            "rois": [one(r) for r in rois],
             "mask_pixels": int(len(xs)),
             "mask_centroid_dmd": ([round(float(xs.mean()), 1), round(float(ys.mean()), 1)]
                                   if len(xs) else None),

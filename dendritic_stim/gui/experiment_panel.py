@@ -17,6 +17,7 @@ from ..experiment import (Condition, ExperimentRunner, TimingParams, condition_d
 from ..devices import LABELS
 from ..hardware.coolled import lines_by_wavelength
 from ..recording import RecordingControl
+from ..roi import format_roi_set, parse_roi_set
 from .common import dspin, ispin, start_worker
 
 COLS = ["#", "ROI", "Wavelength", "Power (%)", "Trials", "Duration", "Status"]
@@ -25,10 +26,11 @@ COLS = ["#", "ROI", "Wavelength", "Power (%)", "Trials", "Duration", "Status"]
 class ConditionModel(QAbstractTableModel):
     changed = pyqtSignal()
 
-    def __init__(self, timing_fn):
+    def __init__(self, timing_fn, roi_names_fn=lambda: []):
         super().__init__()
         self.conds: list[Condition] = []
         self.timing_fn = timing_fn
+        self.roi_names_fn = roi_names_fn
         self.current = -1
         self.locked = False
 
@@ -63,6 +65,17 @@ class ConditionModel(QAbstractTableModel):
                 return "running…" if idx.row() == self.current else ("done" if c.done else "")
         if role == Qt.ForegroundRole and c.done:
             return QBrush(QColor("#999"))
+        if role == Qt.ToolTipRole and col == 1:
+            try:
+                n = parse_roi_set(c.roi, self.roi_names_fn())
+                return f"{len(n)} ROI(s): {', '.join(n)}" if len(n) > 1 else None
+            except ValueError as exc:
+                return str(exc)
+        if role == Qt.ForegroundRole and col == 1:
+            try:
+                parse_roi_set(c.roi, self.roi_names_fn())
+            except ValueError:
+                return QBrush(QColor("#c0392b"))
         if role == Qt.BackgroundRole:
             if idx.row() == self.current:
                 return QBrush(QColor("#fff3b0"))
@@ -86,7 +99,14 @@ class ConditionModel(QAbstractTableModel):
         c = self.conds[idx.row()]
         try:
             if idx.column() == 1:
-                c.roi = str(val)
+                text = str(val).strip()
+                if not text:
+                    return False
+                try:            # "3,4,5" -> "3-5"; unknown ROIs are kept (RUN reports them)
+                    text = format_roi_set(parse_roi_set(text, self.roi_names_fn()))
+                except ValueError:
+                    pass
+                c.roi = text
             elif idx.column() == 2:
                 c.wavelength = int(val)
             elif idx.column() == 3:
@@ -133,6 +153,23 @@ class ComboDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):
         model.setData(index, editor.currentData())
+
+
+class RoiSetDelegate(ComboDelegate):
+    """ROI cell: pick an ROI or type a set like 3-5,7-9."""
+
+    def createEditor(self, parent, option, index):
+        cb = super().createEditor(parent, option, index)
+        cb.setEditable(True)
+        cb.setInsertPolicy(QComboBox.NoInsert)
+        cb.setToolTip("An ROI, or several stimulated together: 3-5,7-9")
+        return cb
+
+    def setEditorData(self, editor, index):
+        editor.setEditText(str(index.data(Qt.EditRole)))
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText())
 
 
 class ExperimentPanel(QWidget):
@@ -230,6 +267,17 @@ class ExperimentPanel(QWidget):
         self.gen_order.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
         self.gen_order.setMinimumContentsLength(14)
         self.gen_roi_lbl = QLabel()
+        self.gen_groups = QLineEdit(self.s.gen_roi_groups)
+        self.gen_groups.setPlaceholderText("e.g. 3-5,7-9; 12; 1-2")
+        self.gen_groups.setToolTip(
+            "ROI sets, separated by ';'. Each set is one condition's ROI: its ROIs are "
+            "stimulated together (masks OR'ed).\nWithin a set: names or ranges, separated "
+            "by commas: 3-5,7-9 = ROIs 3, 4, 5, 7, 8, 9 (D1-4 works for drawn ROIs).\n"
+            "Empty: every checked ROI on its own.")
+        self.gen_groups.textChanged.connect(self.rois_updated)
+        grid.addWidget(QLabel("ROI sets"), r, 0, 1, 2)
+        grid.addWidget(self.gen_groups, r, 2)
+        r += 1
         grid.addWidget(QLabel("Trials"), r, 0, 1, 2)
         grid.addWidget(self.gen_trials, r, 2)
         grid.addWidget(QLabel("Order"), r + 1, 0, 1, 2)
@@ -272,7 +320,7 @@ class ExperimentPanel(QWidget):
         # right: condition list
         right = QWidget()
         rv = QVBoxLayout(right)
-        self.model = ConditionModel(self.timing)
+        self.model = ConditionModel(self.timing, lambda: list(self.roi_provider.rois))
         self.model.changed.connect(self._update_estimate)
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -280,7 +328,7 @@ class ExperimentPanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
-        self.table.setItemDelegateForColumn(1, ComboDelegate(
+        self.table.setItemDelegateForColumn(1, RoiSetDelegate(
             lambda: [(n, n) for n in self.roi_provider.rois], self.table))
         self.table.setItemDelegateForColumn(2, ComboDelegate(
             lambda: [(f"{nm} nm", nm) for nm in self.available_nm()],
@@ -347,9 +395,39 @@ class ExperimentPanel(QWidget):
         self.model.refresh_all()
         self._update_estimate()
 
+    def roi_sets(self) -> list[str]:
+        """The ROI field of generated conditions: the typed sets (canonical), or every
+        checked ROI on its own. Raises ValueError for a bad set."""
+        text = self.gen_groups.text().strip()
+        if not text:
+            return self.roi_provider.checked_names()
+        names = list(self.roi_provider.rois)
+        out = []
+        for part in text.replace("\n", ";").split(";"):
+            if part.strip():
+                try:
+                    out.append(format_roi_set(parse_roi_set(part, names)))
+                except ValueError as exc:
+                    raise ValueError(f"ROI set '{part.strip()}': {exc}") from None
+        return out
+
     def rois_updated(self):
-        n = len(self.roi_provider.checked_names())
-        self.gen_roi_lbl.setText(f"{n} checked ROI(s) in the ROIs/DMD tab will be used")
+        if not hasattr(self, "gen_groups"):
+            return
+        if not self.gen_groups.text().strip():
+            n = len(self.roi_provider.checked_names())
+            self.gen_roi_lbl.setStyleSheet("")
+            self.gen_roi_lbl.setText(f"{n} checked ROI(s) in the ROIs/DMD tab, one per "
+                                     "condition")
+        else:
+            try:
+                sets = self.roi_sets()
+                self.gen_roi_lbl.setStyleSheet("")
+                self.gen_roi_lbl.setText(f"{len(sets)} ROI set(s): " + "; ".join(sets))
+            except ValueError as exc:
+                self.gen_roi_lbl.setStyleSheet("color:#c0392b")
+                self.gen_roi_lbl.setText(str(exc))
+        self.model.refresh_all()
 
     def _update_estimate(self):
         t = self.timing()
@@ -368,10 +446,16 @@ class ExperimentPanel(QWidget):
                 + (f"<br>Last run: {last}" if last else ""))
 
     def generate(self, replace=True):
-        rois = self.roi_provider.checked_names()
-        if not rois:
-            QMessageBox.information(self, "Generate", "Load and check ROIs in the ROIs/DMD tab.")
+        try:
+            rois = self.roi_sets()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Generate", str(exc))
             return
+        if not rois:
+            QMessageBox.information(self, "Generate", "Load and check ROIs in the ROIs/DMD "
+                                    "tab, or type ROI sets.")
+            return
+        self.s.gen_roi_groups = self.gen_groups.text().strip()
         powers = {}
         for nm in self.available_nm():
             if self.led_use[nm].isChecked():
@@ -479,9 +563,15 @@ class ExperimentPanel(QWidget):
         if not todo:
             QMessageBox.information(self, "Run", "No pending conditions (use \"Reset 'done'\").")
             return
-        unknown = sorted({c.roi for c in todo} - set(self.roi_provider.rois))
-        if unknown:
-            QMessageBox.critical(self, "Run", f"Conditions use ROIs that are not loaded: {unknown}")
+        names, used, bad = list(self.roi_provider.rois), [], []
+        for spec in dict.fromkeys(c.roi for c in todo):
+            try:
+                used += [n for n in parse_roi_set(spec, names) if n not in used]
+            except ValueError as exc:
+                bad.append(f"{spec}: {exc}")
+        if bad:
+            QMessageBox.critical(self, "Run", "Conditions use ROIs that are not loaded:\n"
+                                 + "\n".join(bad))
             return
         sim = [LABELS[n] for n in ("led", "dmd") if self.mgr.worker(n).simulated]
         if sim and QMessageBox.question(
@@ -494,7 +584,6 @@ class ExperimentPanel(QWidget):
                 "pixels will be used directly as DMD mirrors.\n\nRun anyway?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        used = sorted({c.roi for c in todo})
         for line in self.roi_provider.alignment_summary(used):
             self.log(line)
         loose = self.roi_provider.unaligned_files(used)

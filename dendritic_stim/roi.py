@@ -26,6 +26,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -250,3 +251,87 @@ def roi_mask(roi: ROI, width: int, height: int, transform=None) -> np.ndarray:
     """Rasterise an ROI onto the DMD grid, mapping its camera coordinates through the
     camera -> DMD calibration `transform` (3x3) when given."""
     return rasterize(to_dmd(roi.vertices, transform), width, height)
+
+
+# ---------------------------------------------------------------- ROI sets
+# A condition can stimulate several ROIs at once (their masks OR'ed). It names them with
+# a set spec: "3-5,7-9" = ROIs 3, 4, 5, 7, 8, 9. Tokens are separated by commas; a token
+# is an ROI name, or a range a-b of numbered names (also with a prefix: D1-D4 or D1-4).
+_NUM_NAME = re.compile(r"^(\D*?)(\d+)$")
+_RANGE = re.compile(r"^(\D*?)(\d+)\s*-\s*(\D*?)(\d+)$")
+
+
+def parse_roi_set(spec: str, names) -> list[str]:
+    """ROI names in a set spec, in order, without repeats. Raises ValueError for unknown
+    ROIs or bad ranges. `names`: the ROI names that exist."""
+    names = list(names)
+    known = set(names)
+    out: list[str] = []
+    for tok in str(spec).split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if tok in known:
+            members = [tok]
+        else:
+            m = _RANGE.match(tok)
+            if not m or (m.group(3) and m.group(3) != m.group(1)):
+                raise ValueError(f"Unknown ROI '{tok}'")
+            pre, a, b = m.group(1), int(m.group(2)), int(m.group(4))
+            if b < a:
+                raise ValueError(f"Range '{tok}' runs backwards")
+            if b - a > 100_000:
+                raise ValueError(f"Range '{tok}' is too long")
+            members, missing = [], []
+            for i in range(a, b + 1):
+                cands = [f"{pre}{i}", f"{pre}{i:0{len(m.group(2))}d}"]
+                hit = next((c for c in cands if c in known), None)
+                (members if hit else missing).append(hit or cands[0])
+            if missing:
+                raise ValueError(f"Range '{tok}': no ROI " + ", ".join(missing[:10])
+                                 + ("…" if len(missing) > 10 else ""))
+        out.extend(n for n in members if n not in out)
+    if not out:
+        raise ValueError("No ROIs given")
+    return out
+
+
+def format_roi_set(members) -> str:
+    """Short canonical spec: numbered names sorted and runs collapsed ("3-5,7-9");
+    other names kept as given. A single ROI is just its name."""
+    members = list(dict.fromkeys(members))
+    if len(members) == 1:
+        return members[0]
+    groups: dict[str, list[tuple[int, str]]] = {}
+    order: list = []
+    for n in members:
+        m = _NUM_NAME.match(n)
+        key = ("num", m.group(1)) if m and not m.group(2).startswith("0") else ("name", n)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        if key[0] == "num":
+            groups[key].append((int(m.group(2)), n))
+    parts = []
+    for key in order:
+        if key[0] == "name":
+            parts.append(key[1])
+            continue
+        pre, nums = key[1], sorted(i for i, _ in groups[key])
+        start = prev = nums[0]
+        for i in nums[1:] + [None]:
+            if i is not None and i == prev + 1:
+                prev = i
+                continue
+            parts.append(f"{pre}{start}" if start == prev else f"{pre}{start}-{prev}")
+            if i is not None:
+                start = prev = i
+    return ",".join(parts)
+
+
+def set_mask(rois: list, width: int, height: int, transform=None) -> np.ndarray:
+    """OR of the ROIs' DMD masks."""
+    m = np.zeros((height, width), np.uint8)
+    for r in rois:
+        np.maximum(m, roi_mask(r, width, height, transform), out=m)
+    return m

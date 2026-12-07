@@ -254,3 +254,21 @@ def test_line_roi_outline():
     out = stroke_outline(pts, 6)
     area = roi_mask(ROI("l", out), 100, 100).sum()
     assert abs(area - (80 * 6 + np.pi * 9)) < 40          # length x width + round caps
+
+
+def test_roi_sets():
+    from dendritic_stim.roi import format_roi_set, parse_roi_set
+    names = [str(i) for i in range(1, 13)] + ["D1", "D2", "D3", "D4", "x", "5b"]
+    assert parse_roi_set("3-5,7-9", names) == ["3", "4", "5", "7", "8", "9"]
+    assert parse_roi_set(" 7 , 3-4,4 ", names) == ["7", "3", "4"]      # no repeats
+    assert parse_roi_set("D2-D4", names) == parse_roi_set("D2-4", names) == ["D2", "D3", "D4"]
+    assert parse_roi_set("x,5b", names) == ["x", "5b"]
+    for bad in ("3-15", "9-3", "nope", "", "D1-x3"):
+        with pytest.raises(ValueError):
+            parse_roi_set(bad, names)
+    assert format_roi_set(["9", "3", "4", "5", "7", "8"]) == "3-5,7-9"
+    assert format_roi_set(["3", "5"]) == "3,5"
+    assert format_roi_set(["D1", "D2", "x", "4"]) == "D1-2,x,4"
+    assert format_roi_set(["12"]) == "12"
+    for spec in ("3-5,7-9", "1,3,12", "D1-3,x"):
+        assert format_roi_set(parse_roi_set(spec, names)) == spec

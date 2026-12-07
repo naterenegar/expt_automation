@@ -83,7 +83,8 @@ class HardwarePanel(QWidget):
                                  "Use / for directories, e.g. {date}/c{index:03d}_roi-{roi} "
                                  "(relative to the script's working directory, or start "
                                  "with / or ~/).\nIn each part, characters other than "
-                                 "letters, digits, . _ - become -")
+                                 "letters, digits, . _ , - become -.\n"
+                                 "{roi} is the condition's ROI set, e.g. 3-5,7-9")
         self.eph_preview = QLabel()
         self.eph_preview.setWordWrap(True)
         self.eph_name.textChanged.connect(self._preview_name)

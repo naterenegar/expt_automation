@@ -34,6 +34,7 @@ class Settings:
     # be planned while the LED is off
     led_wavelengths: dict = field(default_factory=dict)
     gen_powers: dict = field(default_factory=lambda: {"470": "1, 3, 5, 10, 20, 40"})
+    gen_roi_groups: str = ""              # "3-5,7-9; 12" (empty: each checked ROI alone)
 
     # --- Andor Mosaic 3 DMD ---
     # camera -> DMD calibration (Calibration tab): {"matrix": 3x3, "model", "rms", ...}

@@ -123,6 +123,13 @@ divider to resize the column. Window and column sizes are remembered between ses
 4. **Experiment**: pick wavelengths and power lists (`1,3,5,10` or `5:5:40`), a trial count and an
    order, then generate. You can edit, reorder, duplicate, delete, shuffle, and save or load the
    list as CSV. The run-time estimate updates live.
+   * **ROI sets** stimulate several ROIs together in one condition; their DMD masks are OR'ed
+     into one pattern. Type the sets separated by `;`, e.g. `3-5,7-9; 12; 2,6`.
+     * Within a set, use names or ranges separated by commas. `3-5,7-9` means ROIs 3, 4, 5,
+       7, 8 and 9. `D1-4` works for drawn ROIs.
+     * Leave the field empty to use every checked ROI on its own, as before.
+     * The ROI cell of the condition table also accepts a typed set. Sets are written in a
+       short form (`9,8,7` → `7-9`), and a set with unknown ROIs is shown in red.
 5. **RUN** needs the LED and DMD connected. It asks for confirmation if either one is simulated.
    * Finished conditions turn grey and the running one is highlighted.
    * The progress bar shows elapsed time and an ETA.
@@ -299,7 +306,8 @@ recording is stopped.
   It is escalated to SIGTERM, then SIGKILL, if the script hasn't exited after *Stop with … timeout*.
 * **File name:** a template filled per condition with
   `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse_ms} {channel}`.
-  Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`. A preview shows an example.
+  Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`. `{roi}` is the
+  condition's ROI set, e.g. `3-5,7-9` (commas are kept). A preview shows an example.
   * Use `/` for directories, e.g. `{date}/{run_id}/c{index:03d}_roi-{roi}`.
   * A relative path is relative to the script's working directory. Your script must create
     those directories if they don't exist.
@@ -314,8 +322,8 @@ recording is stopped.
 **Metadata:** `~/.dendritic_stim/logs/<run_id>_recordings.json` is updated after every condition.
 It maps each recording file name to that recording's metadata:
 
-* the condition: ROI, wavelength, power, trials, LED channel;
-* the ROI's camera vertices, source file and DMD mask centroid/size;
+* the condition: ROI set and its member ROIs, wavelength, power, trials, LED channel;
+* each ROI's camera vertices and source file, and the combined DMD mask's centroid/size;
 * timing and the unix time of every pulse;
 * recording start/ready/stop times, status, the script's exit code and the end of its output.
 

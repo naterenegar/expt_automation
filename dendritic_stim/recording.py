@@ -58,7 +58,8 @@ class RecordingControl:
 
 
 def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(text)).strip("-.") or "x"
+    # commas stay: ROI sets look like "3-5,7-9"
+    return re.sub(r"[^A-Za-z0-9._,-]+", "-", str(text)).strip("-.,") or "x"
 
 
 def _num(v: float) -> str:
@@ -108,7 +109,7 @@ def check_template(template: str) -> str:
                              f"Fields: {', '.join('{' + f + '}' for f in FILENAME_FIELDS)}")
 
     class _C:
-        roi, wavelength, power, ntrials = "12", 470, 2.5, 20
+        roi, wavelength, power, ntrials = "3-5,7-9", 470, 2.5, 20
     return make_filename(template, filename_fields("run_20260101_120000", 3, _C, "D",
                                                    datetime(2026, 1, 1, 12, 0, 5), 10))
 

@@ -168,7 +168,7 @@ def test_run_records_each_condition(rig_settings, tmp_path):
     for n, e in doc["recordings"].items():
         assert e["status"] == "complete" and e["exit_code"] == 0
         assert (tmp_path / f"{n}.dat").exists()            # the script saved its file
-        assert len(e["pulse_unix"]) == 3 and e["roi_vertices_camera"]
+        assert len(e["pulse_unix"]) == 3 and e["rois"][0]["vertices_camera"]
         # recording runs >= pre_s before the first light and >= post_s after the last
         light = [ts for ts, kind, on in lit if on and e["record_ready_unix"] <= ts
                  <= e["record_stop_unix"]]
@@ -224,3 +224,38 @@ def test_simulated_rig_writes_metadata(tmp_path):
     (name, e), = doc["recordings"].items()
     assert "_c001_roi-3_555nm_10pct_5x" in name and e["pulses_done"] == 2
     assert doc["ephys_host"] == "simulated"
+
+
+@needs_posix
+def test_roi_set_condition(rig_settings, tmp_path):
+    """One condition stimulating ROIs 1-2 and 4 together: OR'ed mask, set in the name."""
+    import numpy as np
+    from dendritic_stim.experiment import ExperimentRunner, TimingParams
+    from dendritic_stim.hardware.coolled import SimCoolLED
+    from dendritic_stim.hardware.ephys import EphysRig
+    from dendritic_stim.hardware.mosaic import SimMosaicDMD
+    from dendritic_stim.roi import load_rois, roi_mask
+
+    rig = EphysRig(rig_settings)
+    rig_settings.ephys_filename = "c{index}_roi-{roi}"
+    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs")
+    led, dmd = SimCoolLED(), SimMosaicDMD()
+    rois = {r.name: r for r in load_rois(EXAMPLES / "dends-v2.rgn")}
+    names = list(rois)
+    spec = f"{names[0]}-{names[1]},{names[3]}"          # e.g. "1-2,4"
+    uploaded = []
+    orig = dmd.upload_frames
+    dmd.upload_frames = lambda frames: (uploaded.extend(frames), orig(frames))
+    conds = [Condition(spec, 470, 5, 2)]
+    result = _run(ExperimentRunner(led, dmd, conds, rois,
+                                   TimingParams(pulse_ms=5, iti_s=0.02, led_settle_s=0), rec))
+    assert result.get("ok"), result
+    want = np.zeros_like(uploaded[0])
+    for n in (names[0], names[1], names[3]):
+        want |= roi_mask(rois[n], dmd.width, dmd.height)
+    assert len(uploaded) == 1 and np.array_equal(uploaded[0] > 0, want > 0)
+    doc = json.loads(rec.meta_path.read_text())
+    (name, e), = doc["recordings"].items()
+    assert name == f"c1_roi-{spec}" and (tmp_path / f"{name}.dat").exists()
+    assert e["roi_members"] == [names[0], names[1], names[3]] and len(e["rois"]) == 3
+    assert e["roi"] == spec
