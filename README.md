@@ -1,1 +1,229 @@
-# expt_automation
+# Dendritic Integration Automation (prototype)
+
+A PyQt5 GUI for automating optogenetic ROI stimulation. It controls:
+
+| Device | Interface | Module |
+|---|---|---|
+| Prior OptiScan III stage + focus | USB COM port (`P`, `G`, `V`, `$`, `I`, `COMP,0`) | `hardware/prior.py` |
+| CoolLED pE-800 | USB COM port (`LAMS`, `CSX?`, `CxIXn`, `CxN/F`, `CxS`, `CSF`) | `hardware/coolled.py` |
+| Andor Mosaic 3 DMD | SDK3 `atcore.dll` via ctypes (frame memory, sequences, Live) | `hardware/mosaic.py` |
+| Camera trigger (Z-stack) | NI PCIe-6321 digital output via `nidaqmx` | `hardware/daq.py` |
+
+LEDs are shown and planned **by wavelength** (sorted ascending). The pE-800 channel letters
+are internal only: a condition stores e.g. `470` nm, and the runner looks up which channel
+carries 470 nm when it runs. Condition CSVs keep working if LED modules are moved to other
+slots. The last-seen wavelengths are cached, so you can plan with the LED switched off.
+
+Each device connects on its own and can be **simulated individually**. For example, you can run the
+real LED and stage while the DMD is switched off.
+
+## Run
+
+```
+pip install -r requirements.txt
+python -m dendritic_stim                      # per-device settings from last time
+python -m dendritic_stim --simulate           # simulate everything
+python -m dendritic_stim --simulate dmd cam   # simulate only these; the rest is real
+python -m dendritic_stim --hardware           # everything real
+python -m dendritic_stim --no-connect         # start without connecting anything
+```
+
+Settings are saved to `~/.dendritic_stim/settings.json`. That includes which devices are
+simulated and which were connected; those reconnect at the next startup. Each run writes a CSV
+log to `~/.dendritic_stim/logs/`, with a wall-clock `unix_time` for each condition start and
+each DMD pulse.
+
+Tests: `pytest tests`.
+- `test_hardware_io.py` runs the real stage and LED drivers against serial-port emulators
+  (`tests/fake_serial_devices.py`, Linux/macOS only). It checks command timing and the
+  connect/failure behaviour.
+- `test_core.py` covers the `.rgn` parsing, the coordinate maths, condition generation and a
+  full simulated run.
+
+## Architecture: why the GUI stays responsive
+
+- **No hardware access on the GUI thread.** Each device has a worker thread (`devices.py`) that
+  runs queued commands in order. When idle, it polls the stage position (4 Hz) or the LED
+  status (1 Hz).
+- **The experiment runs on its own thread** and talks to the LED and DMD drivers directly.
+  LED status polling pauses during a run.
+- **Serial replies return as soon as the reply line arrives.** On the emulators, an LED command
+  takes about 8 ms and a stage position read about 9 ms.
+- **The DMD is configured once per run** (`prepare_frames`). Each trial then needs only 2 SDK
+  calls (`fire_frame`).
+- **Trials are scheduled start-to-start** (period = pulse + ITI), so command overhead doesn't
+  accumulate.
+- **STOP, DMD Abort and the emergency stop bypass the queues**, so they act immediately.
+
+## Screen size and display scaling
+
+The app enables Qt's high-DPI scaling, so on Windows at 125 % or 150 % everything scales
+together. Without it, Qt 5 enlarges the text but not the widgets, and text gets clipped. The
+window opens at about 90 % of the screen. Long labels wrap, and tabs with two columns stack
+them when the window is narrow. Each tab scrolls if the window is shorter than its content.
+
+## Status column (right side)
+
+Always visible next to the tabs (the old LED tab is gone; its controls live here). Drag the
+divider to resize the column. Window and column sizes are remembered between sessions.
+* **Emergency stop**: LED off, DMD blank, stage stop.
+* **Devices**: connection state of each device; simulated ones in orange.
+* **Experiment**: idle / running, the current condition, trial, and time remaining.
+* **Stage position** in chip-frame µm (read-only).
+* **DMD**: what it is showing, the calibration in use, and *White mask (all on)* / *No mask
+  (blank)*. The white mask is held until blanked (`TriggerMode InternalSoftware`).
+  Below the buttons, a **preview** of the whole DMD shows the mask on the mirrors right now
+  (mirrors on = light). It comes from the driver's own record of what it last exposed and
+  for how long, so it costs no USB traffic. Short experiment pulses are held on screen for
+  0.3 s so they can be seen. For sequences, the first frame is shown.
+* **pE-800 LED**, laid out like the CoolLED software, sorted by wavelength:
+  * A slider and a % box set the intensity of each line.
+  * The round buttons select lines, and the big button switches the selected lines on
+    (`CSN`) or turns all light off. The big button is a master switch: it stays ON when
+    you deselect the last line, so the next line you select lights up straight away. You
+    can also press ON with nothing selected. OFF, the emergency stop and the start of an
+    experiment switch it off.
+  * Deselecting a line also switches it off, in one command (`CSX<ch>XF<n>`, the manual's
+    set command). The driver then reads the state back, and if the unit ignored it, it
+    retries as `C<ch>F` followed by `C<ch>X` (off before deselect). If the unit still keeps
+    the line selected, the LED box says so in red.
+  * A wavelength box fills with its colour while that line is on.
+
+  These controls are locked while an experiment runs.
+
+## Workflow (tabs)
+
+1. **Hardware**: one row per device. Tick *Simulate* or set its port, then *Connect*,
+   *Reconnect* or *Disconnect* that device alone. Status lights for every device are in the
+   status bar; simulated ones are labelled "(sim)" in orange.
+2. **Stage & Z-stack**:
+   * Zero XY/Z to chip coordinates.
+   * Rotation: record two points on one chip row or column, compute the angle, then apply it.
+   * Jog and go-to positions (chip-frame µm).
+   * **Zero** sets the controller's own position to 0 (`PS,0,0` / `PZ,0`), so the zero can't
+     disagree with the raw position. Older versions kept a software offset in the settings
+     file. That offset went stale whenever the controller restarted at 0, and it is now
+     cleared on startup.
+   * **Z units.** The controller counts focus position in motor steps. The default is 50
+     steps/µm (0.02 µm/step). *Calibrate Z* measures it: press Mark, move the focus by a known
+     distance, enter the distance, then Compute. The result is also shown as "µm / step Z" on
+     the Hardware tab.
+   * Z jogs and Z-stacks set the focus step (`C`, whole steps), read it back, then move with
+     `U`/`D`. A red warning appears if the step the controller reports is far from the request.
+   * Z-stack runs bottom → top. A camera TTL is sent at each plane if the camera trigger is
+     connected.
+3. **ROIs & DMD**: load Andor iQ `.rgn` files. Only `_FRAPPA` regions are loaded, named by their
+   iQ label. Each file must be **aligned to a camera image** first (see below). Then the
+   camera → DMD calibration (next tab) maps the ROIs to mirrors. *On the DMD* shows the
+   result. ROIs that fall partly off the DMD are listed in red. You can test-expose an ROI,
+   and build or run DMD sequences. ROIs can be loaded and planned without a DMD connected.
+3b. **DMD calibration** (camera → DMD), see below.
+4. **Experiment**: pick wavelengths and power lists (`1,3,5,10` or `5:5:40`), a trial count and an
+   order, then generate. You can edit, reorder, duplicate, delete, shuffle, and save or load the
+   list as CSV. The run-time estimate updates live.
+5. **RUN** needs the LED and DMD connected. It asks for confirmation if either one is simulated.
+   * Finished conditions turn grey and the running one is highlighted.
+   * The progress bar shows elapsed time and an ETA.
+   * Pause takes effect between trials. Abort and the emergency stop switch off the LEDs and
+     blank the DMD.
+   * Already-finished conditions are skipped, so an aborted run can be resumed.
+
+## Aligning ROI files to the camera (ROIs & DMD tab)
+
+iQ draws ROIs on its "live capture" screen region, and the `.rgn` points are pixels of
+that region. The region's size and position are not saved in the file. So the same file
+means different camera positions depending on how big the capture window was. The
+coordinates have to be matched to the camera image by hand, once per file:
+
+1. Load the ROI file, then **Load image…** with the camera image the ROIs were drawn on.
+   Save it at the same binning and crop as the calibration image.
+2. Line the ROIs up with the structures in the image:
+   * Drag any ROI to move all ROIs of that file.
+   * **Ctrl+wheel** scales about the cursor (add Shift for fine steps).
+   * Arrow keys nudge by 1 px (Shift: 10), and **+/−** scale by 0.5 %.
+   * You can also type the scale and offset. The X/Y scale stays the same unless you untick
+     *Same X/Y scale*.
+
+   A tip for the scale: put the mouse on a structure near one ROI and Ctrl+wheel there, so
+   that ROI stays put while the others move. Then move everything with a drag.
+3. Tick **Aligned** for the file.
+
+All ROIs of a file share one alignment: camera = file × scale + offset. If you load several
+files, choose which one to align with the *File* box, or by clicking one of its ROIs.
+
+The alignment and the image path are saved per ROI file path in the settings. The next
+time you load the same file, they come back. ROIs of files not ticked as aligned are marked
+⚠ in the list, and RUN warns before using them. The run log lists the alignment of every
+ROI file used.
+
+## Camera → DMD calibration (DMD calibration tab)
+
+This maps camera pixels to DMD mirrors. Together with the per-file alignment above, the
+full path is: ROI file → (alignment) → camera px → (calibration) → DMD mirrors.
+
+1. **Project the spot pattern**: a grid of squares (3×3 by default) at known mirror
+   positions. Spot 1 is the largest and spot 2 medium, so rotation and mirror flips are
+   unambiguous. Spots are numbered row by row in DMD space, as shown in the thumbnail.
+2. **Image it** on a flat fluorescent sample with the *same binning and crop* as the images
+   you draw ROIs on. Save as TIFF (16-bit is fine) and load it.
+3. **Click spots 1, 2 and the other spot next to spot 1** (spot 4 on a 3×3 grid). Each click
+   snaps to the spot's centre. The other spots are then predicted and found automatically.
+   Spots that can't be found (off the image or too faint) are shown dashed red: click near one
+   to mark it, or fit without it. Click any spot to re-mark it; Shift+click places a mark
+   exactly, without snapping.
+4. **Fit**:
+   * *Affine* (≥3 spots) covers shift, rotation, scale, shear and mirror flips.
+   * *Projective* (≥4 spots) also corrects tilt and keystone.
+
+   The table shows each spot's error in mirrors, and errors under 1 mirror are good. *Save
+   calibration* stores the matrix in the settings file. ROI masks, the preview and experiments
+   then use it, and the Experiment tab warns before running without one.
+5. **Check**: in *test mode*, clicking a point on the image projects a small spot where the
+   calibration says that point is. With the camera live, it should land on the click. Exposing
+   an aligned ROI from the ROIs & DMD tab is the end-to-end test.
+
+*Practice image (simulated)* makes a synthetic camera image of the pattern, with random
+rotation, scale and flip, so the procedure can be tried without the rig.
+
+Coordinates are continuous pixel coordinates: pixel *i* covers [i, i+1). If iQ counts .rgn
+coordinates from pixel centres instead, there is a constant half-pixel offset of at most 0.5
+camera px, which is well below one mirror at typical magnifications.
+
+## DMD connection
+
+atcore.dll loads the device libraries itself, at `AT_InitialiseLibrary`, using Windows'
+default DLL search: python.exe's folder, the system folders, the current directory and `PATH`.
+`os.add_dll_directory` does not reach those loads. So before initialising, the driver adds the
+SDK folder to the DLL search (`SetDllDirectory`, `AddDllDirectory`, `PATH`) and runs the
+initialisation from inside that folder. `C:\Program Files\Andor Mosaic 3 SDK\sdk` is searched
+by default.
+
+*Device index* = auto opens the first device whose type contains "Mosaic". If the SDK still
+reports 0 devices, the error lists which DLLs from the SDK folder were actually loaded:
+* Only `atcore.dll` loaded: the device libraries were still not found.
+* They are loaded: the SDK ran but saw no hardware. Check power, USB, and that Andor iQ is
+  closed.
+
+To test outside the GUI:
+
+    python -c "from dendritic_stim.hardware.mosaic import MosaicDMD; print(MosaicDMD(r'C:\Program Files\Andor Mosaic 3 SDK\sdk\atcore.dll').description)"
+
+## MaxWell recording control (not implemented yet)
+
+The TTL/UART link to MaxWell has been removed. `recording.py` defines `RecordingControl` with
+`check_ready`, `start_run`, `start_condition`, `end_condition` and `end_run`. The runner already
+calls these at the right moments. The planned SSH control to the MaxWell PC only needs to
+subclass it and be passed to `ExperimentPanel`/`ExperimentRunner`.
+
+To match the run log to recordings by `unix_time`, keep the two PCs' clocks synchronised (NTP).
+
+## ⚠ Check on the rig
+
+* **`.rgn` overlay types.** Type 5 (polygon) is confirmed. Type 4 is assumed to be an ellipse
+  filling the box between its 2 points (see `SHAPE_TYPES` in `roi.py`).
+* **Z scale.** Check 50 steps/µm with *Calibrate Z* against the microscope's focus readout.
+* **pE-800 replies.** The driver expects one reply line per set command (per the manual). If
+  the unit doesn't reply, it stops waiting for replies after the first timeout.
+* **Wavelength readout.** The LED controls in the status column should list your actual wavelengths. If a row shows
+  "unknown λ", or none appear at all, the `LAMS` reply differs from the expected
+  `LAM:<ch>:<nm>` lines. That needs a fix in `CoolLED._read_wavelengths`.

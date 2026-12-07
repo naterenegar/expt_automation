@@ -1,0 +1,210 @@
+"""ROI loading (Andor iQ .rgn) and DMD bitmask generation.
+
+Andor iQ .rgn files are INI-like text. Regions live in the [Region List 4.0] section:
+
+    Region1 Label=19
+    Region1 Class Name=_FRAPPA
+    Region1 Overlay Type=5
+    Region1 Number Of Points=6
+    Region1 Region Points=350,324;389,319;443,329;447,312;384,300;342,307;
+
+Coordinates are pixels of iQ's "live capture" screen region at the time the ROIs were
+drawn. The size of that region is not saved, so they are neither camera pixels nor DMD
+mirrors. Each loaded file therefore gets an Alignment (scale + offset, set by the user
+on a camera image) that maps file coordinates to camera pixels; the camera -> DMD
+calibration (calibration.py) then maps camera pixels to mirrors.
+Overlay Type 5 is a user-drawn polygon. The other types are predefined shapes given by
+2 points (bounding-box corners). Their mapping is not documented, so it is centralised in
+SHAPE_TYPES below; unknown 2-point types fall back to a rectangle. Only regions whose
+class is _FRAPPA are loaded by default.
+
+Also accepted: .json  {"name": [[x, y], ...], ...}
+               .csv   name,x,y   (one vertex per row)
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+
+@dataclass
+class Alignment:
+    """File coordinates -> camera pixels: cam = file * (sx, sy) + (tx, ty)."""
+    sx: float = 1.0
+    sy: float = 1.0
+    tx: float = 0.0
+    ty: float = 0.0
+
+    def __post_init__(self):
+        self.sx, self.sy, self.tx, self.ty = map(float, (self.sx, self.sy, self.tx, self.ty))
+
+    def apply(self, pts: np.ndarray) -> np.ndarray:
+        return np.asarray(pts, float) * [self.sx, self.sy] + [self.tx, self.ty]
+
+    def scaled_about(self, px: float, py: float, kx: float, ky: float) -> "Alignment":
+        """Scale the result by kx, ky about camera point (px, py)."""
+        return Alignment(self.sx * kx, self.sy * ky, px + (self.tx - px) * kx,
+                         py + (self.ty - py) * ky)
+
+    def moved(self, dx: float, dy: float) -> "Alignment":
+        return Alignment(self.sx, self.sy, self.tx + dx, self.ty + dy)
+
+    @property
+    def is_identity(self) -> bool:
+        return (self.sx, self.sy, self.tx, self.ty) == (1.0, 1.0, 0.0, 0.0)
+
+
+@dataclass
+class ROI:
+    name: str
+    vertices: np.ndarray            # (N, 2) polygon in camera pixels (after alignment)
+    source: str = ""
+    meta: dict = field(default_factory=dict)
+    raw: np.ndarray | None = None   # coordinates as stored in the file
+
+    def __post_init__(self):
+        if self.raw is None:
+            self.raw = np.asarray(self.vertices, float).copy()
+
+    def set_alignment(self, a: Alignment) -> None:
+        self.vertices = a.apply(self.raw)
+
+    @property
+    def centroid(self) -> tuple[float, float]:
+        v = self.vertices
+        return float(v[:, 0].mean()), float(v[:, 1].mean())
+
+
+def _ellipse(x0, y0, x1, y1, n=64) -> np.ndarray:
+    cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, abs(x1 - x0) / 2, abs(y1 - y0) / 2
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return np.column_stack([cx + rx * np.cos(t), cy + ry * np.sin(t)])
+
+
+def _rect(x0, y0, x1, y1) -> np.ndarray:
+    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=float)
+
+
+# Overlay Type -> shape. 5 = polygon is confirmed; 4 is a guess (ellipse from bbox).
+SHAPE_TYPES = {5: "polygon", 4: "ellipse"}
+DEFAULT_CLASS = "_FRAPPA"
+
+
+def _ini_sections(text: str) -> dict[str, dict[str, str]]:
+    sections, cur = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            cur = sections.setdefault(line[1:-1], {})
+        elif "=" in line and cur is not None:
+            k, v = line.split("=", 1)
+            cur[k.strip()] = v.strip()
+    return sections
+
+
+def _parse_points(s: str) -> np.ndarray:
+    pts = [tuple(float(c) for c in p.split(",")) for p in s.split(";") if p.strip()]
+    return np.array(pts, dtype=float).reshape(-1, 2)
+
+
+def parse_rgn(text: str, stem: str = "ROI", class_name: str | None = DEFAULT_CLASS) -> list[ROI]:
+    sections = _ini_sections(text)
+    reg = next((v for k, v in sections.items() if k.startswith("Region List")), None)
+    if reg is None:
+        raise ValueError("No [Region List] section found")
+    n = int(reg.get("Number Of Regions", 0))
+    rois = []
+    for i in range(1, n + 1):
+        key = f"Region{i}"
+        cls = reg.get(f"{key} Class Name", "")
+        if class_name and cls != class_name:
+            continue
+        pts_s = reg.get(f"{key} Region Points", "")
+        if not pts_s:
+            continue
+        pts = _parse_points(pts_s)
+        otype = int(reg.get(f"{key} Overlay Type", 5))
+        declared = int(reg.get(f"{key} Number Of Points", len(pts)))
+        if declared != len(pts):
+            raise ValueError(f"{key}: declares {declared} points but has {len(pts)}")
+        shape = SHAPE_TYPES.get(otype, "polygon" if len(pts) > 2 else "rectangle")
+        if len(pts) == 2:
+            (x0, y0), (x1, y1) = pts
+            if shape == "polygon":
+                shape = "rectangle"
+            pts = _ellipse(x0, y0, x1, y1) if shape == "ellipse" else _rect(x0, y0, x1, y1)
+        elif len(pts) < 2:
+            continue
+        label = reg.get(f"{key} Label", str(i))
+        rois.append(ROI(label, pts, source=stem,
+                        meta={"overlay_type": otype, "shape": shape, "class": cls, "index": i,
+                              "n_points": declared}))
+
+    def sort_key(r):
+        return (0, int(r.name), "") if r.name.isdigit() else (1, 0, r.name)
+    return sorted(rois, key=sort_key)
+
+
+def load_rois(path: str | Path, class_name: str | None = DEFAULT_CLASS) -> list[ROI]:
+    path = Path(path)
+    stem = path.stem
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        data = json.loads(path.read_text())
+        return [ROI(str(k), np.asarray(v, dtype=float)) for k, v in data.items()]
+    if suffix == ".csv":
+        polys: dict[str, list] = {}
+        with path.open(newline="") as f:
+            for row in csv.reader(f):
+                if len(row) < 3:
+                    continue
+                try:
+                    polys.setdefault(row[0], []).append((float(row[1]), float(row[2])))
+                except ValueError:
+                    continue  # header
+        return [ROI(k, np.asarray(v)) for k, v in polys.items()]
+    return parse_rgn(path.read_text(errors="replace"), stem, class_name)
+
+
+def to_dmd(pts: np.ndarray, transform=None) -> np.ndarray:
+    """Camera (rgn) coordinates -> DMD mirror coordinates with a 3x3 calibration
+    matrix (see calibration.py); None = use the coordinates as they are."""
+    if transform is None:
+        return np.asarray(pts, float)
+    from .calibration import apply
+    return apply(transform, pts)
+
+
+def rasterize(poly: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Even-odd scanline fill at pixel centres. Returns uint8 (H, W) of 0/1."""
+    mask = np.zeros((height, width), dtype=np.uint8)
+    if len(poly) < 3:
+        return mask
+    x, y = poly[:, 0], poly[:, 1]
+    x2, y2 = np.roll(x, -1), np.roll(y, -1)
+    ymin = max(0, int(math.floor(y.min())))
+    ymax = min(height - 1, int(math.ceil(y.max())))
+    for row in range(ymin, ymax + 1):
+        yc = row + 0.5
+        cross = ((y <= yc) & (y2 > yc)) | ((y2 <= yc) & (y > yc))
+        if not cross.any():
+            continue
+        xs = x[cross] + (yc - y[cross]) * (x2[cross] - x[cross]) / (y2[cross] - y[cross])
+        xs.sort()
+        for a, b in zip(xs[0::2], xs[1::2]):
+            c0 = max(0, int(math.ceil(a - 0.5)))
+            c1 = min(width - 1, int(math.floor(b - 0.5)))
+            if c1 >= c0:
+                mask[row, c0:c1 + 1] = 1
+    return mask
+
+
+def roi_mask(roi: ROI, width: int, height: int, transform=None) -> np.ndarray:
+    """Rasterise an ROI onto the DMD grid, mapping its camera coordinates through the
+    camera -> DMD calibration `transform` (3x3) when given."""
+    return rasterize(to_dmd(roi.vertices, transform), width, height)
