@@ -72,6 +72,8 @@ class MainWindow(QMainWindow):
         # status column
         sp = self.status_panel
         sp.stop_requested.connect(self.emergency_stop)
+        self.exp_panel.run_rois.connect(sp.preview.set_rois)
+        self.exp_panel.active_rois.connect(sp.preview.set_active)
         self.stage_panel.position_changed.connect(sp.set_position)
         self.stage_panel.position_changed.connect(
             lambda u, v, w: setattr(self, "_stage_pos", [round(u, 2), round(v, 2), round(w, 2)]))

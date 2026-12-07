@@ -7,8 +7,9 @@ import threading
 import time
 
 import numpy as np
-from PyQt5.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QRadialGradient
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import (QBrush, QColor, QFont, QImage, QPainter, QPen, QPolygonF,
+                         QRadialGradient)
 from PyQt5.QtWidgets import (QAbstractButton, QDoubleSpinBox, QFormLayout, QGridLayout,
                              QGroupBox,
                              QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
@@ -164,11 +165,16 @@ class WavelengthBadge(QWidget):
 
 class MaskPreview(QWidget):
     """Thumbnail of the mask on the DMD mirrors, kept at the DMD's aspect ratio.
-    Mirrors on are drawn light, mirrors off dark."""
+    Mirrors on are drawn light, mirrors off dark. During a run the ROI outlines are drawn
+    on top, the ones the current condition stimulates highlighted (set_rois)."""
+
+    HIGHLIGHT = QColor("#f1c40f")
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._img = None
+        self.rois: list = []            # [(name, Nx2 DMD vertices)]
+        self.active: set = set()
         self._key = None
         self.dmd_size = (1280, 800)
         self.note = "not connected"
@@ -198,6 +204,45 @@ class MaskPreview(QWidget):
                                QImage.Format_Grayscale8).copy()
         self.update()
 
+    def set_rois(self, rois, active=()):
+        """ROI outlines in DMD mirror coordinates ([(name, Nx2 array)], or None to hide
+        them) and the names to highlight."""
+        self.rois = list(rois or [])
+        self.active = set(active or ())
+        self.update()
+
+    def set_active(self, names):
+        self.active = set(names or ())
+        self.update()
+
+    def _draw_rois(self, p, r):
+        if not self.rois:
+            return
+        s = r.width() / self.dmd_size[0]
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setClipRect(r)
+        fill = QColor(self.HIGHLIGHT)
+        fill.setAlpha(90)
+        labels = []
+        for lit in (False, True):                       # highlighted ones on top
+            for name, pts in self.rois:
+                if (name in self.active) != lit or len(pts) < 2:
+                    continue
+                poly = QPolygonF([QPointF(r.x() + x * s, r.y() + y * s) for x, y in pts])
+                if lit:
+                    p.setPen(QPen(self.HIGHLIGHT, 2))
+                    p.setBrush(fill)
+                    labels.append((name, poly.boundingRect()))
+                else:
+                    p.setPen(QPen(QColor(120, 170, 220, 170), 1))
+                    p.setBrush(Qt.NoBrush)
+                p.drawPolygon(poly) if len(pts) > 2 else p.drawPolyline(poly)
+        p.setFont(small_font(self, 0.8))
+        p.setPen(self.HIGHLIGHT)
+        for name, br in labels:
+            p.drawText(QPointF(br.right() + 2, br.top() + p.fontMetrics().ascent()), name)
+        p.setClipping(False)
+
     def _frame(self):
         w, h = self.dmd_size
         s = min((self.width() - 2) / w, (self.height() - 2) / h)
@@ -211,6 +256,8 @@ class MaskPreview(QWidget):
             p.drawImage(r, self._img)
         else:
             p.fillRect(r, QColor(28, 28, 28))
+        self._draw_rois(p, r)
+        p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor("#888"), 1))
         p.drawRect(r.adjusted(-0.5, -0.5, 0.5, 0.5))
         if self.note:

@@ -18,7 +18,7 @@ from ..experiment import (Condition, ExperimentRunner, TimingParams, condition_d
 from ..devices import LABELS
 from ..hardware.coolled import lines_by_wavelength
 from ..recording import RecordingControl
-from ..roi import format_roi_set, parse_roi_set
+from ..roi import format_roi_set, parse_roi_set, to_dmd
 from .common import dspin, ispin, start_worker
 
 COLS = ["#", "ROI", "Wavelength", "Power (%)", "Trials", "Duration", "Status"]
@@ -181,6 +181,10 @@ class RoiSetDelegate(ComboDelegate):
 class ExperimentPanel(QWidget):
     run_state_changed = pyqtSignal(bool)   # True while running
     status_changed = pyqtSignal(str)       # one-paragraph summary for the status column
+    # DMD preview during a run: ROI outlines [(name, DMD vertices)] or None, and the
+    # ROIs the current condition stimulates
+    run_rois = pyqtSignal(object)
+    active_rois = pyqtSignal(object)
 
     def __init__(self, settings, manager, roi_provider, recording=None, parent=None):
         super().__init__(parent)
@@ -780,6 +784,10 @@ class ExperimentPanel(QWidget):
             self.recording, transform,
             sequences={n: q.copy() for n, q in (sp.sequences if sp else {}).items()},
             overlap=sp.overlap if sp else True, min_dt_ms=sp.min_dt() if sp else 0.1)
+        self._run_rois = dict(self.roi_provider.rois)
+        self._run_seqs = {n: q.copy() for n, q in (sp.sequences if sp else {}).items()}
+        self.run_rois.emit([(n, to_dmd(r.vertices, transform))
+                            for n, r in self._run_rois.items()])
         self.runner.log.connect(self.log)
         self.runner.condition_started.connect(self._cond_started)
         self.runner.condition_finished.connect(self._cond_finished)
@@ -821,7 +829,20 @@ class ExperimentPanel(QWidget):
                 == QMessageBox.Yes:
             self.runner.abort()
 
+    def condition_rois(self, c) -> list[str]:
+        """ROIs a condition stimulates: its ROI set, or every ROI in its sequence."""
+        rois = getattr(self, "_run_rois", None) or self.roi_provider.rois
+        try:
+            if c.seq:
+                seqs = getattr(self, "_run_seqs", None) or {}
+                sq = seqs.get(c.seq)
+                return sq.roi_union(lambda spec: parse_roi_set(spec, rois)) if sq else []
+            return parse_roi_set(c.roi, rois)
+        except ValueError:
+            return []
+
     def _cond_started(self, i):
+        self.active_rois.emit(self.condition_rois(self.model.conds[i]))
         prev = self.model.current
         self.model.current = i
         self.model.refresh_row(prev)
@@ -833,6 +854,7 @@ class ExperimentPanel(QWidget):
         self._emit_run_status(f"Trial 0/{c.ntrials}")
 
     def _cond_finished(self, i):
+        self.active_rois.emit([])
         self.model.current = -1
         self.model.refresh_row(i)
         self._update_estimate()
@@ -850,6 +872,7 @@ class ExperimentPanel(QWidget):
                               f"~{fmt_duration(max(0, remaining))}")
 
     def _finished(self, ok, msg):
+        self.run_rois.emit(None)
         self.model.current = -1
         self.model.refresh_all()
         self._set_running(False)

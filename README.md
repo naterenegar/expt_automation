@@ -76,6 +76,10 @@ divider to resize the column. Window and column sizes are remembered between ses
   (mirrors on = light). It comes from the driver's own record of what it last exposed and
   for how long, so it costs no USB traffic. Short experiment pulses are held on screen for
   0.3 s so they can be seen. For sequences, the first frame is shown.
+  During a run the preview also outlines every ROI (blue) and highlights in yellow, with
+  their names, the ROIs the current condition stimulates: its ROI set, or every ROI in its
+  sequence. The highlight lasts for the whole condition, and the outlines go away when the
+  run ends.
 * **pE-800 LED**, laid out like the CoolLED software, sorted by wavelength:
   * A slider and a % box set the intensity of each line.
   * The round buttons select lines, and the big button switches the selected lines on
