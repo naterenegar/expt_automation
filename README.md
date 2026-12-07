@@ -105,9 +105,7 @@ divider to resize the column. Window and column sizes are remembered between ses
      file. That offset went stale whenever the controller restarted at 0, and it is now
      cleared on startup.
    * **Z units.** The controller counts focus position in motor steps. The default is 50
-     steps/µm (0.02 µm/step). *Calibrate Z* measures it: press Mark, move the focus by a known
-     distance, enter the distance, then Compute. The result is also shown as "µm / step Z" on
-     the Hardware tab.
+     steps/µm (0.02 µm/step); change it as "µm / step Z" on the Hardware tab.
    * Z jogs and Z-stacks set the focus step (`C`, whole steps), read it back, then move with
      `U`/`D`. A red warning appears if the step the controller reports is far from the request.
    * Z-stack runs bottom → top. A camera TTL is sent at each plane if the camera trigger is
@@ -430,7 +428,7 @@ estimate includes the before/after time plus about 2 s of SSH overhead per condi
 
 * **`.rgn` overlay types.** Type 5 (polygon) is confirmed. Type 4 is assumed to be an ellipse
   filling the box between its 2 points (see `SHAPE_TYPES` in `roi.py`).
-* **Z scale.** Check 50 steps/µm with *Calibrate Z* against the microscope's focus readout.
+* **Z scale.** Check 50 steps/µm against the microscope's focus readout.
 * **pE-800 replies.** The driver expects one reply line per set command (per the manual). If
   the unit doesn't reply, it stops waiting for replies after the first timeout.
 * **Wavelength readout.** The LED controls in the status column should list your actual wavelengths. If a row shows

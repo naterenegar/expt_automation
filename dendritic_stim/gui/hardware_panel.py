@@ -58,7 +58,7 @@ class HardwarePanel(QWidget):
         self.um_xy = dspin(s.stage_um_per_unit_xy, 1e-4, 1e4, 4, 0.1)
         self.um_z = dspin(s.stage_um_per_unit_z, 1e-6, 1e4, 6, 0.001)
         self.um_z.valueChanged.connect(self.z_scale_changed.emit)
-        self.um_z.setToolTip("µm moved per controller Z step - use Calibrate Z on the Stage tab")
+        self.um_z.setToolTip("µm moved per controller Z step (default 0.02: 50 steps per µm)")
         self.led_port = _combo(s.led_port, ports)
         self.dll = QLineEdit(s.atcore_dll)
         dll_btn = QPushButton("…")

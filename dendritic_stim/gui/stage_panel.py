@@ -77,7 +77,6 @@ class ZStackWorker(QObject):
 
 
 class StagePanel(QWidget):
-    z_scale_changed = pyqtSignal(float)      # µm per Z step, after a calibration
     position_changed = pyqtSignal(float, float, float)   # chip-frame µm
 
     def __init__(self, settings, manager, parent=None):
@@ -90,7 +89,6 @@ class StagePanel(QWidget):
         if any((settings.stage_origin_x, settings.stage_origin_y, settings.stage_origin_z)):
             settings.stage_origin_x = settings.stage_origin_y = settings.stage_origin_z = 0.0
             settings.save()
-        self._cal_start = None
         self.frame = self._frame_from_settings()
         self._p1 = self._p2 = None
         self._raw = None              # last polled controller position
@@ -119,8 +117,6 @@ class StagePanel(QWidget):
             return
         self.frame.um_per_unit_xy = self.s.stage_um_per_unit_xy
         self.frame.um_per_unit_z = self.s.stage_um_per_unit_z
-        if hasattr(self, "cal_scale_lbl"):
-            self._update_scale_label()
         on = self.mgr.is_connected("stage")
         self.setEnabled(on)
         if on:
@@ -244,30 +240,6 @@ class StagePanel(QWidget):
         f.addRow("Angle", h)
         right.addWidget(g)
 
-        # z calibration
-        g = QGroupBox("Calibrate Z (µm per controller step)")
-        f = QFormLayout(g)
-        f.addRow(QLabel("The focus position is counted in motor steps, not µm. Press "
-                        "Mark, move the focus by a known distance (e.g. read off the "
-                        "microscope), enter it, then Compute."))
-        self.cal_scale_lbl = QLabel()
-        f.addRow("Current", self.cal_scale_lbl)
-        h = QHBoxLayout()
-        b = QPushButton("Mark start")
-        b.clicked.connect(self.cal_mark)
-        h.addWidget(b)
-        self.cal_dist = dspin(100, 0.01, 1e5, 2, 10, "µm")
-        h.addWidget(QLabel("moved"))
-        h.addWidget(self.cal_dist)
-        b = QPushButton("Compute")
-        b.clicked.connect(self.cal_compute)
-        h.addWidget(b)
-        f.addRow(h)
-        self.cal_lbl = QLabel("")
-        self.cal_lbl.setWordWrap(True)
-        f.addRow(self.cal_lbl)
-        right.addWidget(g)
-
         # z stack
         g = QGroupBox("Z-stack (deeper → higher)")
         f = QFormLayout(g)
@@ -303,48 +275,16 @@ class StagePanel(QWidget):
         right.addWidget(g)
         right.addStretch()
         self._update_angle_label()
-        self._update_scale_label()
-
-    # ---------- Z calibration ----------
-    def _update_scale_label(self):
-        u = self.frame.um_per_unit_z
-        self.cal_scale_lbl.setText(f"{u:.6g} µm / step  ({1 / u:.6g} steps / µm)")
 
     def set_z_scale(self, um_per_step: float):
-        """Set µm per controller Z step (from calibration or the Hardware tab)."""
+        """Set µm per controller Z step (from the Hardware tab)."""
         if um_per_step <= 0 or abs(um_per_step - self.frame.um_per_unit_z) < 1e-12:
             return
         self.s.stage_um_per_unit_z = self.frame.um_per_unit_z = um_per_step
         self.s.save()
         self._ctrl_step = None
-        self._update_scale_label()
         if self._raw is not None:
             self._on_position(self._raw)
-        self.z_scale_changed.emit(um_per_step)
-
-    def cal_mark(self):
-        def ok(pos):
-            self._cal_start = pos[2]
-            self.cal_lbl.setText(f"start marked at {pos[2]:g} steps - now move the focus "
-                                 "(arrows, joystick or knob), enter the distance, Compute")
-        self.mgr.submit("stage", lambda d: d.position(), ok)
-
-    def cal_compute(self):
-        if self._cal_start is None:
-            self.cal_lbl.setText("Press Mark start first")
-            return
-        start, dist = self._cal_start, self.cal_dist.value()
-
-        def ok(pos):
-            steps = abs(pos[2] - start)
-            if steps < 1:
-                self.cal_lbl.setText("The focus has not moved since Mark start")
-                return
-            u = dist / steps
-            self.set_z_scale(u)
-            self.cal_lbl.setText(f"{steps:g} steps for {dist:g} µm -> {u:.6g} µm / step. "
-                                 "Saved.")
-        self.mgr.submit("stage", lambda d: d.position(), ok)
 
     # ---------- actions (all hardware access goes through the stage worker) ----------
     def _on_position(self, pos):

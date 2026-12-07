@@ -54,7 +54,6 @@ class MainWindow(QMainWindow):
         self.stage_panel = StagePanel(settings, self.mgr)
         self.hw_panel = HardwarePanel(settings, self.mgr)
         self.hw_panel.z_scale_changed.connect(self.stage_panel.set_z_scale)
-        self.stage_panel.z_scale_changed.connect(self.hw_panel.um_z.setValue)
         self.pages = {}
         for panel, title in ((self.exp_panel, "Experiment"), (self.dmd_panel, "ROIs && DMD"),
                              (self.seq_panel, "Sequences"),
