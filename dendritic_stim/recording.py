@@ -61,10 +61,14 @@ def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._,-]+", "-", str(text)).strip("-.,") or "x"
 
 
+_LETTER_NUM = re.compile(r"^[A-Za-z]+(\d+(?:-\d+)?)$")
+
+
 def roi_field(roi) -> str:
-    """{roi} in file names: commas of an ROI set are written as 'n' ("3-5,7-9" ->
-    "3-5n7-9")."""
-    return _safe(str(roi).replace(",", "n"))
+    """{roi} in file names: letter prefixes of numbered ROIs are dropped and commas of an
+    ROI set are written as 'n' ("D3-5,D7-9" -> "3-5n7-9", "D12" -> "12")."""
+    parts = [_LETTER_NUM.sub(r"\1", t.strip()) for t in str(roi).split(",")]
+    return _safe("n".join(parts))
 
 
 def _num(v: float) -> str:

@@ -72,6 +72,8 @@ def test_filename_template():
     assert "/" not in make_filename("{roi}", filename_fields("r", 1, Condition("a/b", 1, 1, 1)))
     # ROI sets: commas are written as "n"
     assert make_filename("{roi}", filename_fields("r", 1, Condition("3-5,7-9", 1, 1, 1))) == "3-5n7-9"
+    for roi, want in (("D3-5,D7-9", "3-5n7-9"), ("D12", "12"), ("x,5b,D2", "xn5bn2")):
+        assert make_filename("{roi}", filename_fields("r", 1, Condition(roi, 1, 1, 1))) == want
     from dendritic_stim.hardware.ephys import quote_path
     assert quote_path("~/rec/a b") == "~/'rec/a b'" and quote_path("/d/x") == "/d/x"
     assert check_template(Settings().ephys_filename) == \

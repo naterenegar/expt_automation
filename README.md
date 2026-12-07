@@ -373,7 +373,7 @@ recording is stopped.
 * **File name:** a template filled per condition with
   `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse} {pulse_ms} {channel} {rep} {seq}`.
   * Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`.
-  * `{roi}` is the condition's ROI set, with commas written as `n`: `3-5,7-9` becomes `3-5n7-9`.
+  * `{roi}` is the condition's ROI set, with commas written as `n` and letter prefixes of numbered ROIs dropped: `D3-5,D7-9` becomes `3-5n7-9`.
   * `{pulse}` is the DMD pulse length with its unit (`10ms`); `{pulse_ms}` is the number alone.
     For a sequence condition both give the sequence's length.
   * `{seq}` is `_seq-NAME_c1-10ms` for a sequence condition (its name and swept constraint
