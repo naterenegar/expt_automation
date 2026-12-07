@@ -207,3 +207,50 @@ def test_roi_alignment_file_to_camera():
     assert np.allclose(b.apply(q), p)
     roi.set_alignment(Alignment())
     assert np.allclose(roi.vertices, raw)
+
+
+def test_load_stack_and_display_range(tmp_path):
+    from dendritic_stim.calibration import display_range, load_stack
+    a = (np.arange(5 * 30 * 40).reshape(5, 30, 40) % 1000).astype(np.uint16)
+    np.save(tmp_path / "s.npy", a)
+    st = load_stack(tmp_path / "s.npy")
+    assert st.shape == (5, 30, 40) and st.dtype == np.uint16
+    lo, hi = display_range(st)
+    assert 0 <= lo < hi <= 999
+    try:
+        import tifffile
+    except ImportError:
+        return
+    tifffile.imwrite(tmp_path / "s.tif", a, imagej=True)
+    assert np.array_equal(np.asarray(load_stack(tmp_path / "s.tif")), a)
+    tifffile.imwrite(tmp_path / "one.tif", a[0])
+    assert load_stack(tmp_path / "one.tif").shape == (1, 30, 40)
+
+
+def test_drawn_roi_shapes_and_camera_json(tmp_path):
+    from dendritic_stim.roi import (ROI, ellipse_poly, load_rois, rect_poly,
+                                    save_camera_rois)
+    r = rect_poly(30, 20, 10, 5)                       # corners in any order
+    assert np.allclose(r.min(axis=0), [10, 5]) and np.allclose(r.max(axis=0), [30, 20])
+    assert roi_mask(ROI("r", r), 64, 64).sum() == 20 * 15
+    e = ellipse_poly(0, 0, 40, 40)
+    m = roi_mask(ROI("e", e), 64, 64).sum()
+    assert abs(m - np.pi * 20 ** 2) < 0.03 * np.pi * 20 ** 2
+    rois = [ROI("D1", r, meta={"shape": "rectangle", "z": 3, "space": "camera"}),
+            ROI("D2", e, meta={"shape": "ellipse", "z": None, "space": "camera"})]
+    save_camera_rois(rois, tmp_path / "d.json", image="C:/img.tif")
+    back = load_rois(tmp_path / "d.json")
+    assert [(b.name, b.meta["shape"], b.meta["z"], b.meta["space"]) for b in back] == \
+        [("D1", "rectangle", 3, "camera"), ("D2", "ellipse", None, "camera")]
+    assert np.allclose(back[1].vertices, e, atol=1e-3)
+
+
+def test_line_roi_outline():
+    from PyQt5.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication(["test"])  # noqa: F841
+    from dendritic_stim.gui.roi_align import stroke_outline
+    from dendritic_stim.roi import ROI
+    pts = np.array([[10.0, 10], [60, 10], [60, 40]])       # 50 + 30 px long, bent
+    out = stroke_outline(pts, 6)
+    area = roi_mask(ROI("l", out), 100, 100).sum()
+    assert abs(area - (80 * 6 + np.pi * 9)) < 40          # length x width + round caps

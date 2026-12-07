@@ -7,17 +7,31 @@ from PyQt5.QtCore import QPointF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 import os
 
-from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog,
-                             QGridLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget,
-                             QListWidgetItem, QMessageBox, QPushButton, QSplitter,
-                             QTabWidget, QVBoxLayout, QWidget)
+import json
 
-from ..calibration import load_image, matrix_from_settings, summary_text
+from PyQt5.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox,
+                             QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+                             QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+                             QShortcut, QSlider, QSplitter, QTabWidget, QToolButton,
+                             QVBoxLayout, QWidget)
+from PyQt5.QtGui import QKeySequence
+
+from ..calibration import display_range, load_stack, matrix_from_settings, summary_text
 from ..hardware.mosaic import FRAME_MEMORY_LIMIT, SequenceEvent
-from ..roi import Alignment, load_rois, roi_mask, to_dmd
-from .calibration_panel import to_qimage
+from ..roi import ROI, Alignment, load_rois, roi_mask, save_camera_rois, to_dmd
 from .common import dspin, ispin
 from .roi_align import RoiAlignView
+
+
+DRAWN = "__drawn__"          # file key of the ROIs drawn in this program
+TOOLS = (("select", "Select"), ("rect", "Rectangle"), ("ellipse", "Ellipse"),
+         ("polygon", "Polygon"), ("freehand", "Freehand"), ("line", "Line"))
+
+
+def plane_qimage(plane: np.ndarray, lo: float, hi: float) -> QImage:
+    a = (np.asarray(plane, np.float32) - lo) * (255.0 / (hi - lo))
+    a = np.ascontiguousarray(np.clip(a, 0, 255).astype(np.uint8))
+    return QImage(a.data, a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8).copy()
 
 
 def roi_color(i: int) -> QColor:
@@ -106,6 +120,10 @@ class MaskPreview(QWidget):
         p.end()
 
 
+def key_label(f) -> str:
+    return "" if f.get("camera") and not f["path"] else f["label"]
+
+
 class DmdPanel(QWidget):
     rois_changed = pyqtSignal()
 
@@ -117,10 +135,18 @@ class DmdPanel(QWidget):
         # loaded ROI files: key -> {"path", "label", "names", "align", "aligned"}
         self.files: dict[str, dict] = {}
         self._active = ""       # key of the file being aligned
-        self._undo: list[tuple[str, Alignment]] = []
+        # undo entries: ("align", file key, old Alignment) | ("move", names, dx, dy)
+        #               | ("draw", name)
+        self._undo: list[tuple] = []
         self._image_path = ""
+        self.stack = None       # (Z, H, W) camera image stack
+        self.z = 0
+        self._range = (0.0, 1.0)
+        self._mip = None        # max projection, computed on demand
+        self.unsaved_drawn = False
         self.locked = False
         self._build()
+        self._set_tool("select")
         self.live_timer = QTimer(self, interval=100, timeout=self._poll_live)
         self.live_timer.start()
         self.mgr.state_changed.connect(self._state_changed)
@@ -151,8 +177,11 @@ class DmdPanel(QWidget):
         self.locked = locked
         self.align.locked = locked              # no re-aligning during a run
         for w in (self.load_btn, self.clear_btn, self.sx_spin, self.sy_spin, self.tx_spin,
-                  self.ty_spin, self.reset_btn, self.undo_btn, self.aligned_chk):
+                  self.ty_spin, self.reset_btn, self.undo_btn, self.aligned_chk,
+                  self.delete_btn, *self.tool_btns.values()):
             w.setEnabled(not locked)
+        if locked:
+            self._set_tool("select")
         self.dmd_box.setEnabled(not locked and self.dmd is not None)
 
     # ---------- UI ----------
@@ -167,9 +196,14 @@ class DmdPanel(QWidget):
         h = QHBoxLayout()
         self.load_btn = QPushButton("Load ROI file(s)…")
         self.load_btn.clicked.connect(self.load_files)
+        self.save_btn = QPushButton("Save drawn…")
+        self.save_btn.setToolTip("Save the ROIs drawn here (camera pixels) to a JSON file. "
+                                 "Load it again with 'Load ROI file(s)'.")
+        self.save_btn.clicked.connect(self.save_drawn)
         self.clear_btn = QPushButton("Clear")
         self.clear_btn.clicked.connect(self.clear_rois)
         h.addWidget(self.load_btn)
+        h.addWidget(self.save_btn)
         h.addWidget(self.clear_btn)
         lv.addLayout(h)
         self.list = QListWidget()
@@ -183,6 +217,10 @@ class DmdPanel(QWidget):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, st=state: self._check_all(st))
             h.addWidget(b)
+        self.delete_btn = QPushButton("Delete")
+        self.delete_btn.setToolTip("Remove the selected ROIs (Delete key)")
+        self.delete_btn.clicked.connect(self.delete_selected)
+        h.addWidget(self.delete_btn)
         lv.addLayout(h)
 
         split.addWidget(left)
@@ -199,15 +237,15 @@ class DmdPanel(QWidget):
         self.views = QTabWidget()
         rv.addWidget(self.views, 1)
 
-        # --- page 1: align each ROI file to a camera image (scale + offset)
+        # --- page 1: camera image / z-stack; draw ROIs, align imported ROI files
         page = QWidget()
         pv = QVBoxLayout(page)
         pv.setContentsMargins(4, 4, 4, 4)
         pv.setSpacing(4)
         h = QHBoxLayout()
-        b = QPushButton("Load image…")
-        b.setToolTip("The camera image the ROIs were drawn on in iQ, saved at the same "
-                     "binning and crop as the calibration image")
+        b = QPushButton("Load image / stack…")
+        b.setToolTip("Camera image or z-stack (multi-page TIFF, .npy), at the same binning "
+                     "and crop as the calibration image")
         b.clicked.connect(self.load_image)
         h.addWidget(b)
         b = QPushButton("Fit")
@@ -217,13 +255,72 @@ class DmdPanel(QWidget):
         self.img_lbl.setStyleSheet("color:#555;")
         h.addWidget(self.img_lbl, 1)
         pv.addLayout(h)
+
+        self.z_row = QWidget()
+        h = QHBoxLayout(self.z_row)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.z_slider = QSlider(Qt.Horizontal)
+        self.z_slider.setRange(0, 0)
+        self.z_slider.valueChanged.connect(self._z_changed)
+        self.z_lbl = QLabel("z 1/1")
+        self.z_lbl.setMinimumWidth(self.z_lbl.fontMetrics().horizontalAdvance("z 999/999") + 4)
+        self.mip_chk = QCheckBox("Max projection")
+        self.mip_chk.toggled.connect(self._show_plane)
+        h.addWidget(QLabel("Plane"))
+        h.addWidget(self.z_slider, 1)
+        h.addWidget(self.z_lbl)
+        h.addWidget(self.mip_chk)
+        self.z_row.setVisible(False)
+        pv.addWidget(self.z_row)
+
+        h = QHBoxLayout()
+        h.setSpacing(2)
+        self.tool_group = QButtonGroup(self)
+        self.tool_group.setExclusive(True)
+        self.tool_btns = {}
+        for key, text in TOOLS:
+            tb = QToolButton()
+            tb.setText(text)
+            tb.setCheckable(True)
+            tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
+            tb.clicked.connect(lambda _=False, k=key: self._set_tool(k))
+            self.tool_group.addButton(tb)
+            self.tool_btns[key] = tb
+            h.addWidget(tb)
+        self.tool_btns["select"].setChecked(True)
+        self.width_spin = dspin(3, 0.5, 200, 1, 0.5, "px")
+        self.width_spin.setToolTip("Width of 'Line' ROIs, camera px")
+        self.width_spin.valueChanged.connect(lambda v: setattr(self.align, "line_width", v))
+        self.width_spin.setVisible(False)
+        h.addWidget(self.width_spin)
+        h.addStretch(1)
+        self.undo_btn = QPushButton("Undo")
+        self.undo_btn.setToolTip("Undo the last drawing, move or alignment change (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self.undo)
+        h.addWidget(self.undo_btn)
+        pv.addLayout(h)
+        self.tool_help = QLabel()
+        self.tool_help.setWordWrap(True)
+        self.tool_help.setStyleSheet("color:#555;")
+        pv.addWidget(self.tool_help)
+
         self.align = RoiAlignView()
         self.align.setMinimumSize(240, 180)
         self.align.moved.connect(self._moved)
         self.align.scaled.connect(self._scaled)
         self.align.picked.connect(self._picked)
+        self.align.drawn.connect(self._drawn)
+        self.align.z_step.connect(lambda d: self.z_slider.setValue(self.z_slider.value() + d))
+        self.align.tool_finished.connect(lambda: self._set_tool("select"))
         pv.addWidget(self.align, 1)
+        QShortcut(QKeySequence.Undo, self, activated=self.undo)
+        QShortcut(QKeySequence.Delete, self.list, activated=self.delete_selected)
+        QShortcut(QKeySequence.Delete, self.align, activated=self.delete_selected)
 
+        self.align_box = QGroupBox("Align an imported ROI file (iQ .rgn)")
+        abv = QVBoxLayout(self.align_box)
+        abv.setContentsMargins(6, 4, 6, 4)
+        abv.setSpacing(3)
         g = QGridLayout()
         g.setHorizontalSpacing(6)
         g.setVerticalSpacing(3)
@@ -252,25 +349,24 @@ class DmdPanel(QWidget):
         g.addWidget(self.ty_spin, 2, 3)
         g.setColumnStretch(1, 1)
         g.setColumnStretch(3, 1)
-        pv.addLayout(g)
+        abv.addLayout(g)
         h = QHBoxLayout()
         h.addWidget(self.lock_chk)
         h.addStretch(1)
-        self.undo_btn = QPushButton("Undo")
-        self.undo_btn.clicked.connect(self.undo_alignment)
         self.reset_btn = QPushButton("Reset")
         self.reset_btn.setToolTip("Back to the file's own coordinates (scale 100 %, offset 0)")
         self.reset_btn.clicked.connect(lambda: self._set_alignment(self._active, Alignment()))
-        h.addWidget(self.undo_btn)
         h.addWidget(self.reset_btn)
-        pv.addLayout(h)
+        abv.addLayout(h)
         self.aligned_chk = QCheckBox("Aligned: these ROIs match the image")
         self.aligned_chk.setToolTip("Tick when the ROIs sit on the structures they were "
                                     "drawn on. Experiments warn about ROIs from files that "
                                     "are not ticked.")
         self.aligned_chk.toggled.connect(self._aligned_toggled)
-        pv.addWidget(self.aligned_chk)
-        self.views.addTab(page, "Align on camera image")
+        abv.addWidget(self.aligned_chk)
+        self.align_box.setVisible(False)       # shown once an iQ file is loaded
+        pv.addWidget(self.align_box)
+        self.views.addTab(page, "Camera image")
 
         # --- page 2: ROIs in DMD space
         page = QWidget()
@@ -282,6 +378,7 @@ class DmdPanel(QWidget):
         self.zoom_chk.setChecked(True)
         self.zoom_chk.toggled.connect(self.preview.set_zoom)
         pv.addWidget(self.zoom_chk)
+        dmd_page = pv
         self.views.addTab(page, "On the DMD")
 
         self.dmd_box = QGroupBox("DMD control")
@@ -322,7 +419,7 @@ class DmdPanel(QWidget):
         self.seq_status = QLabel("")
         self.seq_status.setWordWrap(True)
         g.addWidget(self.seq_status, 6, 0, 1, 4)
-        rv.addWidget(self.dmd_box)
+        dmd_page.addWidget(self.dmd_box)          # DMD controls live with the DMD view
         split.addWidget(right)
         split.setSizes([350, 700])
 
@@ -352,12 +449,15 @@ class DmdPanel(QWidget):
         key, k = path, 2
         while key in self.files:
             key, k = f"{path}#{k}", k + 1
-        saved = self.s.roi_alignments.get(path, {})
+        camera = bool(rois) and all(r.meta.get("space") == "camera" for r in rois)
+        saved = {} if camera else self.s.roi_alignments.get(path, {})
         a = Alignment(*(float(saved.get(f, d)) for f, d in
                         (("sx", 1), ("sy", 1), ("tx", 0), ("ty", 0))))
         label = os.path.basename(path) + (f" #{k - 1}" if key != path else "")
+        # camera: ROIs drawn in this program, already in camera pixels (no alignment)
         self.files[key] = {"path": path, "label": label, "names": [], "align": a,
-                           "aligned": bool(saved.get("aligned", False))}
+                           "aligned": camera or bool(saved.get("aligned", False)),
+                           "camera": camera}
         for roi in rois:
             name, n = roi.name, 2
             while name in self.rois:
@@ -367,20 +467,35 @@ class DmdPanel(QWidget):
             roi.set_alignment(a)
             self.files[key]["names"].append(name)
             self.add_roi(roi)
+        img = saved.get("image", "")
+        if camera:
+            try:
+                img = json.loads(open(path).read()).get("image", "") or ""
+            except Exception:
+                img = ""
+        if img and not self.align.has_image() and os.path.exists(img):
+            self.set_image(img)                 # the image this file was aligned / drawn on
+        if camera:
+            self._refresh_preview()
+            return
         self.file_combo.blockSignals(True)
         self.file_combo.addItem(label, key)
         self.file_combo.blockSignals(False)
-        img = saved.get("image", "")
-        if img and not self.align.has_image() and os.path.exists(img):
-            self.set_image(img)                 # the image this file was aligned on
+        self.align_box.setVisible(True)
         self._activate(key)
 
     def add_roi(self, roi):
         self.rois[roi.name] = roi
         shape = roi.meta.get("shape", "polygon")
         n = roi.meta.get("n_points", len(roi.vertices))
-        detail = f"{shape}, {n} pts" if shape == "polygon" else shape
-        roi.meta["label"] = f"ROI {roi.name}   ({detail}, type {roi.meta.get('overlay_type', '?')})"
+        if roi.meta.get("space") == "camera":
+            z = roi.meta.get("z")
+            roi.meta["label"] = (f"ROI {roi.name}   (drawn {shape}"
+                                 f"{'' if z is None else f', plane {z + 1}'})")
+        else:
+            detail = f"{shape}, {n} pts" if shape == "polygon" else shape
+            roi.meta["label"] = (f"ROI {roi.name}   ({detail}, "
+                                 f"type {roi.meta.get('overlay_type', '?')})")
         it = QListWidgetItem()
         it.setData(Qt.UserRole, roi.name)
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
@@ -395,8 +510,8 @@ class DmdPanel(QWidget):
         f = self.files.get(roi.meta.get("file", ""))
         text = roi.meta["label"]
         if f is not None:
-            if len(self.files) > 1:
-                text += f"   · {f['label']}"
+            if len(self.files) > 1 and key_label(f):
+                text += f"   · {key_label(f)}"
             if not f["aligned"]:
                 text += "   ⚠ not aligned"
         it.setText(text)
@@ -410,6 +525,12 @@ class DmdPanel(QWidget):
         self.list.blockSignals(False)
 
     def clear_rois(self):
+        if self.unsaved_drawn and QMessageBox.question(
+                self, "Clear ROIs", "Drawn ROIs are not saved. Clear anyway?") \
+                != QMessageBox.Yes:
+            return
+        self.unsaved_drawn = False
+        self.align_box.setVisible(False)
         self.rois.clear()
         self.files.clear()
         self._undo.clear()
@@ -422,26 +543,154 @@ class DmdPanel(QWidget):
         self._refresh_preview()
         self.rois_changed.emit()
 
-    # ---------- aligning ROI files to the camera image ----------
+    # ---------- camera image / z-stack ----------
     def load_image(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Camera image the ROIs were drawn on", os.path.dirname(self._image_path),
-            "Images (*.tif *.tiff *.png *.jpg *.npy);;All files (*)")
+            self, "Camera image or z-stack", os.path.dirname(self._image_path),
+            "Images and stacks (*.tif *.tiff *.png *.jpg *.npy);;All files (*)")
         if path:
             self.set_image(path)
 
     def set_image(self, path):
         try:
-            img = load_image(path)
+            stack = load_stack(path)
         except Exception as exc:
             QMessageBox.warning(self, "Image", f"Could not load {path}:\n{exc}")
             return
         self._image_path = os.path.abspath(path)
-        self.align.set_image(to_qimage(img))
-        self.img_lbl.setText(f"{os.path.basename(path)}  ({img.shape[1]}×{img.shape[0]} px)")
+        self.stack, self._mip = stack, None
+        self._range = display_range(stack)
+        nz, h, w = stack.shape
+        self.img_lbl.setText(f"{os.path.basename(path)}  ({w}×{h} px"
+                             f"{f', {nz} planes' if nz > 1 else ''})")
         self.img_lbl.setToolTip(self._image_path)
+        self.z_row.setVisible(nz > 1)
+        self.z_slider.blockSignals(True)
+        self.z_slider.setRange(0, nz - 1)
+        self.z_slider.setValue(nz // 2)
+        self.z_slider.blockSignals(False)
+        self.z = nz // 2
+        self._show_plane(fit=True)
         self._refresh_preview()
-        self.align.fit()
+
+    def _z_changed(self, z):
+        self.z = z
+        if self.mip_chk.isChecked():
+            self.mip_chk.setChecked(False)      # scrolling means: look at single planes
+        else:
+            self._show_plane()
+
+    def _show_plane(self, *_, fit=False):
+        if self.stack is None:
+            return
+        nz = self.stack.shape[0]
+        if self.mip_chk.isChecked() and nz > 1:
+            if self._mip is None:
+                self._mip = np.asarray(self.stack).max(axis=0)
+            plane = self._mip
+            self.z_lbl.setText("max")
+        else:
+            plane = self.stack[self.z]
+            self.z_lbl.setText(f"z {self.z + 1}/{nz}")
+        self.align.set_image(plane_qimage(plane, *self._range), keep_view=not fit)
+
+    # ---------- drawing ROIs ----------
+    def _set_tool(self, tool):
+        self.tool_btns[tool].setChecked(True)
+        self.align.set_tool(tool)
+        self.width_spin.setVisible(tool == "line")
+        from .roi_align import HELP
+        self.tool_help.setText(HELP[tool])
+        if tool != "select":
+            self.views.setCurrentIndex(0)
+            self.align.setFocus()
+
+    def _drawn_file(self):
+        if DRAWN not in self.files:
+            self.files[DRAWN] = {"path": "", "label": "drawn here", "names": [],
+                                 "align": Alignment(), "aligned": True, "camera": True}
+        return self.files[DRAWN]
+
+    def _next_name(self):
+        k = 1
+        while f"D{k}" in self.rois:
+            k += 1
+        return f"D{k}"
+
+    def _drawn(self, shape, pts):
+        if self.locked:
+            return
+        name = self._next_name()
+        z = None if (self.stack is None or self.mip_chk.isChecked()) else int(self.z)
+        roi = ROI(name, np.asarray(pts, float), source="drawn",
+                  meta={"shape": shape, "z": z, "space": "camera", "file": DRAWN,
+                        "n_points": len(pts)})
+        self._drawn_file()["names"].append(name)
+        self.add_roi(roi)
+        self._undo.append(("draw", name))
+        self.unsaved_drawn = True
+        self.list.blockSignals(True)
+        self.list.clearSelection()
+        self.list.item(self.list.count() - 1).setSelected(True)
+        self.list.blockSignals(False)
+        self._refresh_preview()
+        self.rois_changed.emit()
+
+    def _remove(self, names):
+        names = [n for n in names if n in self.rois]
+        for n in names:
+            roi = self.rois.pop(n)
+            f = self.files.get(roi.meta.get("file", ""))
+            if f is not None and n in f["names"]:
+                f["names"].remove(n)
+        for i in range(self.list.count() - 1, -1, -1):
+            if self.list.item(i).data(Qt.UserRole) in names:
+                self.list.takeItem(i)
+        for key in [k for k, f in self.files.items() if not f["names"]]:
+            del self.files[key]                  # file with no ROIs left
+            i = self.file_combo.findData(key)
+            if i >= 0:
+                self.file_combo.removeItem(i)
+        if self._active not in self.files:
+            self._active = self.file_combo.itemData(0) or ""
+        self.align_box.setVisible(self.file_combo.count() > 0)
+        self._show_alignment()
+        self._refresh_preview()
+        self.rois_changed.emit()
+
+    def delete_selected(self):
+        names = self.selected_names()
+        if not names or self.locked:
+            return
+        if len(names) > 1 and QMessageBox.question(
+                self, "Delete ROIs", f"Delete {len(names)} ROIs?") != QMessageBox.Yes:
+            return
+        if any(self.rois[n].meta.get("space") == "camera" for n in names):
+            self.unsaved_drawn = True
+        self._undo = [u for u in self._undo if not (u[0] == "draw" and u[1] in names)]
+        self._remove(names)
+
+    def camera_rois(self):
+        return [r for r in self.rois.values() if r.meta.get("space") == "camera"]
+
+    def save_drawn(self):
+        rois = self.camera_rois()
+        if not rois:
+            QMessageBox.information(self, "Save ROIs", "No drawn ROIs to save.")
+            return
+        start = os.path.splitext(self._image_path)[0] + "_rois.json" if self._image_path \
+            else "rois.json"
+        path, _ = QFileDialog.getSaveFileName(self, "Save drawn ROIs", start,
+                                              "ROI JSON (*.json)")
+        if not path:
+            return
+        try:
+            save_camera_rois(rois, path, self._image_path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Save ROIs", f"{path}: {exc}")
+            return
+        self.unsaved_drawn = False
+        self.seq_status.setText(f"Saved {len(rois)} drawn ROIs to {path}")
 
     def _activate(self, key):
         if key not in self.files:
@@ -475,15 +724,14 @@ class DmdPanel(QWidget):
         self.aligned_chk.blockSignals(False)
         for w in (self.sx_spin, self.tx_spin, self.ty_spin, self.reset_btn, self.aligned_chk):
             w.setEnabled(bool(f) and not self.locked)
-        self.undo_btn.setEnabled(any(k == self._active for k, _ in self._undo)
-                                 and not self.locked)
+        self.undo_btn.setEnabled(bool(self._undo) and not self.locked)
 
     def _set_alignment(self, key, a, record=True):
         f = self.files.get(key)
-        if f is None or self.locked:
+        if f is None or self.locked or f.get("camera"):
             return
         if record:
-            self._undo.append((key, f["align"]))
+            self._undo.append(("align", key, f["align"]))
         f["align"] = a
         for n in f["names"]:
             self.rois[n].set_alignment(a)
@@ -500,14 +748,37 @@ class DmdPanel(QWidget):
         self.s.roi_alignments[f["path"]] = rec
         self.s.save()
 
-    def undo_alignment(self):
-        for i in range(len(self._undo) - 1, -1, -1):
-            if self._undo[i][0] == self._active:
-                key, a = self._undo.pop(i)
-                self._set_alignment(key, a, record=False)
-                return
+    def undo(self):
+        if not self._undo or self.locked:
+            return
+        entry = self._undo.pop()
+        if entry[0] == "align":
+            self._set_alignment(entry[1], entry[2], record=False)
+        elif entry[0] == "move":
+            self._move_drawn(entry[1], -entry[2], -entry[3], record=False)
+        elif entry[0] == "draw":
+            self._remove([entry[1]])
+        self._show_alignment()
 
-    def _moved(self, dx, dy):
+    def _move_drawn(self, names, dx, dy, record=True):
+        names = [n for n in names if n in self.rois]
+        for n in names:
+            r = self.rois[n]
+            r.raw = r.raw + np.array([dx, dy])
+            r.set_alignment(Alignment())
+        if record and names:
+            self._undo.append(("move", names, dx, dy))
+        self.unsaved_drawn = True
+        self._show_alignment()
+        self._refresh_preview()
+
+    def _moved(self, names, dx, dy):
+        if self.locked:
+            return
+        drawn = [n for n in names if n in self.rois and self.rois[n].meta.get("space") == "camera"]
+        if drawn:
+            self._move_drawn(drawn, dx, dy)
+            return
         f = self.files.get(self._active)
         if f:
             self._set_alignment(self._active, f["align"].moved(dx, dy))
@@ -547,7 +818,8 @@ class DmdPanel(QWidget):
             self.rois_changed.emit()
 
     def _picked(self, name, add):
-        if name in self.rois:
+        if name in self.rois and not self.files.get(
+                self.rois[name].meta.get("file"), {}).get("camera"):
             self._activate(self.rois[name].meta.get("file", self._active))
         self.list.blockSignals(True)
         if not add:
@@ -561,7 +833,8 @@ class DmdPanel(QWidget):
 
     def _list_selection(self):
         keys = {self.rois[n].meta.get("file") for n in self.selected_names()}
-        if len(keys) == 1 and next(iter(keys)) in self.files:
+        if len(keys) == 1 and next(iter(keys)) in self.files \
+                and not self.files[next(iter(keys))].get("camera"):
             self._activate(next(iter(keys)))     # align the file of the selected ROI
         else:
             self._refresh_preview()
@@ -641,10 +914,13 @@ class DmdPanel(QWidget):
         sel = self.selected_names()
         self.preview.set_polys(polys, sel)
         active = self.files.get(self._active, {}).get("names", [])
+        single = [r.name for r in self.camera_rois()]
         self.align.set_rois([(n, r.vertices, roi_color(i), n in checked)
-                             for i, (n, r) in enumerate(self.rois.items())], active, sel)
-        if not self.align.has_image() and self.rois:
-            self.img_lbl.setText("no image: load the one the ROIs were drawn on")
+                             for i, (n, r) in enumerate(self.rois.items())], active, sel,
+                            single)
+        self.undo_btn.setEnabled(bool(self._undo) and not self.locked)
+        if not self.align.has_image():
+            self.img_lbl.setText("no image: load a camera image or z-stack")
 
     def _poll_live(self):
         dev = self.dmd     # software bookkeeping only, no hardware I/O here

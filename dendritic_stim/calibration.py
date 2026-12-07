@@ -281,6 +281,51 @@ def load_image(path: str) -> np.ndarray:
     return a
 
 
+def load_stack(path: str) -> np.ndarray:
+    """(Z, H, W) image stack from a multi-page TIFF (ImageJ hyperstacks: all planes, in
+    file order), a 3-D .npy, or a single image (Z = 1). Keeps the file's dtype, so a
+    16-bit stack takes 2 bytes/pixel; uncompressed TIFFs are memory-mapped."""
+    p = str(path)
+    a = None
+    if p.lower().endswith(".npy"):
+        a = np.load(p, mmap_mode="r")
+    elif p.lower().endswith((".tif", ".tiff")):
+        try:
+            import tifffile
+        except ImportError:
+            tifffile = None
+        if tifffile is not None:
+            try:
+                a = tifffile.memmap(p, mode="r")
+            except Exception:
+                a = tifffile.imread(p)
+        else:
+            from PIL import Image, ImageSequence
+            with Image.open(p) as im:
+                a = np.stack([np.array(f) for f in ImageSequence.Iterator(im)])
+    if a is None:
+        a = load_image(p)
+    a = np.asarray(a) if not isinstance(a, np.memmap) else a
+    if a.ndim >= 3 and a.shape[-1] in (3, 4) and a.ndim in (3, 4) and a.shape[-2] > 4:
+        a = a[..., :3].mean(axis=-1)              # RGB(A) -> grey
+    if a.ndim == 2:
+        a = a[None]
+    if a.ndim > 3:
+        a = a.reshape(-1, a.shape[-2], a.shape[-1])
+    if a.ndim != 3:
+        raise ValueError(f"Not an image stack: shape {a.shape}")
+    return a
+
+
+def display_range(stack: np.ndarray, lo_pct=0.5, hi_pct=99.9) -> tuple[float, float]:
+    """Contrast limits for a whole stack, from a subsample (fast for big stacks)."""
+    z = max(1, stack.shape[0] // 16)
+    s = max(1, int(np.sqrt(stack.shape[1] * stack.shape[2] / 250_000)))
+    sample = np.asarray(stack[::z, ::s, ::s], dtype=np.float32)
+    lo, hi = np.percentile(sample, [lo_pct, hi_pct])
+    return float(lo), float(hi if hi > lo else lo + 1)
+
+
 def synthetic_image(mask: np.ndarray, dmd_to_cam, shape=(1024, 1024), blur: float = 1.5,
                     background: float = 100.0, signal: float = 2000.0,
                     seed: int | None = 0) -> np.ndarray:

@@ -156,6 +156,11 @@ def load_rois(path: str | Path, class_name: str | None = DEFAULT_CLASS) -> list[
     suffix = path.suffix.lower()
     if suffix == ".json":
         data = json.loads(path.read_text())
+        if isinstance(data, dict) and data.get("format") == CAMERA_JSON:
+            return [ROI(str(r["name"]), np.asarray(r["points"], dtype=float), source=stem,
+                        meta={"shape": r.get("shape", "polygon"), "z": r.get("z"),
+                              "space": "camera", "n_points": len(r["points"])})
+                    for r in data.get("rois", [])]
         return [ROI(str(k), np.asarray(v, dtype=float)) for k, v in data.items()]
     if suffix == ".csv":
         polys: dict[str, list] = {}
@@ -169,6 +174,40 @@ def load_rois(path: str | Path, class_name: str | None = DEFAULT_CLASS) -> list[
                     continue  # header
         return [ROI(k, np.asarray(v)) for k, v in polys.items()]
     return parse_rgn(path.read_text(errors="replace"), stem, class_name)
+
+
+CAMERA_JSON = "dendritic_stim camera ROIs v1"
+
+
+def save_camera_rois(rois: list[ROI], path: str | Path, image: str = "") -> None:
+    """Save ROIs drawn on a camera image (camera pixels, no alignment needed)."""
+    Path(path).write_text(json.dumps({
+        "format": CAMERA_JSON,
+        "image": image,
+        "rois": [{"name": r.name, "shape": r.meta.get("shape", "polygon"),
+                  "z": r.meta.get("z"),
+                  "points": np.asarray(r.vertices).round(3).tolist()} for r in rois],
+    }, indent=1))
+
+
+def ellipse_poly(x0, y0, x1, y1, n: int = 64) -> np.ndarray:
+    return _ellipse(x0, y0, x1, y1, n)
+
+
+def rect_poly(x0, y0, x1, y1) -> np.ndarray:
+    return _rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def simplify_path(pts: np.ndarray, min_step: float = 0.75) -> np.ndarray:
+    """Drop freehand points closer than min_step to the previous kept point."""
+    pts = np.asarray(pts, float)
+    if len(pts) < 3:
+        return pts
+    keep = [pts[0]]
+    for p in pts[1:]:
+        if np.hypot(*(p - keep[-1])) >= min_step:
+            keep.append(p)
+    return np.array(keep)
 
 
 def to_dmd(pts: np.ndarray, transform=None) -> np.ndarray:

@@ -112,11 +112,13 @@ divider to resize the column. Window and column sizes are remembered between ses
      `U`/`D`. A red warning appears if the step the controller reports is far from the request.
    * Z-stack runs bottom → top. A camera TTL is sent at each plane if the camera trigger is
      connected.
-3. **ROIs & DMD**: load Andor iQ `.rgn` files. Only `_FRAPPA` regions are loaded, named by their
-   iQ label. Each file must be **aligned to a camera image** first (see below). Then the
-   camera → DMD calibration (next tab) maps the ROIs to mirrors. *On the DMD* shows the
-   result. ROIs that fall partly off the DMD are listed in red. You can test-expose an ROI,
-   and build or run DMD sequences. ROIs can be loaded and planned without a DMD connected.
+3. **ROIs & DMD**: **draw ROIs on a camera image or z-stack** (recommended, see below), or
+   load Andor iQ `.rgn` files. For `.rgn` files only `_FRAPPA` regions are loaded, named by
+   their iQ label, and each file must first be **aligned to a camera image** (see below).
+   ROIs are in camera pixels, and the camera → DMD calibration (next tab) maps them to
+   mirrors. The *On the DMD* page shows the result, together with the DMD controls. ROIs that
+   fall partly off the DMD are listed in red. You can test-expose an ROI, and build or run
+   DMD sequences. ROIs can be loaded and planned without a DMD connected.
 3b. **DMD calibration** (camera → DMD), see below.
 4. **Experiment**: pick wavelengths and power lists (`1,3,5,10` or `5:5:40`), a trial count and an
    order, then generate. You can edit, reorder, duplicate, delete, shuffle, and save or load the
@@ -128,14 +130,49 @@ divider to resize the column. Window and column sizes are remembered between ses
      blank the DMD.
    * Already-finished conditions are skipped, so an aborted run can be resumed.
 
-## Aligning ROI files to the camera (ROIs & DMD tab)
+## Drawing ROIs on a z-stack (ROIs & DMD tab → Camera image)
+
+This avoids the iQ coordinate problem below. ROIs drawn here are in camera pixels from the
+start.
+
+1. **Load image / stack…**: a single image or a z-stack, as a multi-page TIFF (ImageJ
+   stacks and hyperstacks; all planes in file order) or a 3-D `.npy`. Use the same binning
+   and crop as the calibration image.
+   * Uncompressed TIFFs are memory-mapped, so large stacks open quickly.
+   * Contrast is set once for the whole stack.
+2. **Change plane** with the slider, Shift+wheel or PgUp/PgDn. *Max projection* shows the
+   brightest value through the stack.
+3. **Pick a tool**:
+
+   | Tool | How |
+   |---|---|
+   | Rectangle | drag; Shift = square |
+   | Ellipse | drag; Shift = circle |
+   | Polygon | click the corners. Double-click, press Enter or click the first corner to close. Backspace removes the last corner, and Esc cancels. |
+   | Freehand | hold the button and draw the outline; it closes when you let go |
+   | Line | hold the button and draw along a dendrite; the ROI is the stroke at the set width (px) |
+
+   A tool stays active, so you can draw several ROIs in a row. Esc returns to *Select*.
+4. **Edit**:
+   * In *Select*, click an ROI to select it, and drag (or use the arrow keys) to move it.
+   * **Delete** removes the selected ROIs.
+   * **Undo** (Ctrl+Z) reverts the last drawing, move or alignment change.
+5. **Save drawn…** writes the drawn ROIs to a JSON file, with camera coordinates, shape, plane
+   and the image path. **Load ROI file(s)…** reads it back, with no alignment needed. The
+   image comes back too if it still exists. The app asks before quitting with unsaved
+   drawn ROIs.
+
+Drawn ROIs are named D1, D2, … and the list shows the plane each was drawn on. The plane is
+only a note: the DMD pattern is the same 2-D mask whatever the plane.
+
+## Aligning iQ ROI files to the camera (ROIs & DMD tab)
 
 iQ draws ROIs on its "live capture" screen region, and the `.rgn` points are pixels of
 that region. The region's size and position are not saved in the file. So the same file
 means different camera positions depending on how big the capture window was. The
 coordinates have to be matched to the camera image by hand, once per file:
 
-1. Load the ROI file, then **Load image…** with the camera image the ROIs were drawn on.
+1. Load the ROI file, then **Load image / stack…** with the camera image the ROIs were drawn on.
    Save it at the same binning and crop as the calibration image.
 2. Line the ROIs up with the structures in the image:
    * Drag any ROI to move all ROIs of that file.

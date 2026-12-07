@@ -163,6 +163,18 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Emergency stop issued", 5000)
 
     def closeEvent(self, ev):
+        if self.dmd_panel.unsaved_drawn:
+            r = QMessageBox.question(
+                self, "Quit", "Drawn ROIs are not saved. Save them before quitting?",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+            if r == QMessageBox.Cancel:
+                ev.ignore()
+                return
+            if r == QMessageBox.Save:
+                self.dmd_panel.save_drawn()
+                if self.dmd_panel.unsaved_drawn:     # save dialog cancelled
+                    ev.ignore()
+                    return
         if self.exp_panel.runner is not None:
             if QMessageBox.question(self, "Quit", "An experiment is running. Abort and quit?") \
                     != QMessageBox.Yes:

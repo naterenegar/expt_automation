@@ -3,4 +3,4 @@ numpy>=1.21
 pyserial>=3.5
 nidaqmx>=0.9      # optional: only for the camera trigger (requires the NI-DAQmx driver)
 Pillow>=9          # reading camera images for the DMD calibration
-tifffile>=2022    # optional: better support for scientific 16-bit TIFFs
+tifffile>=2022    # z-stacks and 16-bit TIFFs (Pillow is the slower fallback)
