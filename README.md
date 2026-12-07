@@ -346,6 +346,19 @@ To test outside the GUI:
 
     python -c "from dendritic_stim.hardware.mosaic import MosaicDMD; print(MosaicDMD(r'C:\Program Files\Andor Mosaic 3 SDK\sdk\atcore.dll').description)"
 
+## Camera TTL on the BNC-2090A (Hardware tab → Camera trigger)
+
+The **USER1** and **USER2** BNCs on the BNC-2090A are not tied to any DAQ signal. Each one
+goes to the USER1 / USER2 spring terminal on the front panel. Run a wire from that terminal
+to the terminal of the signal you want on the BNC.
+
+* The camera TTL is a digital output line. Wire **P0.0 → USER1** (and **P0.1 → USER2** if you
+  need a second line); the BNC shell is the ground.
+* The *DO line* list labels the lines to match: `Dev1/port0/line0  (P0.0 → USER1 BNC)`.
+  The default camera line is USER1.
+* If you wire other terminals, change `bnc_user_wiring` in the settings file
+  (`{"USER1": "Dev1/port0/line0", "USER2": "Dev1/port0/line1"}`) so the labels stay right.
+
 ## Ephys recordings over SSH (Hardware tab → Ephys rig)
 
 Each condition gets its own recording on the ephys PC. The program runs your recording

@@ -59,7 +59,12 @@ class Settings:
     roi_alignments: dict = field(default_factory=dict)
 
     # --- NI DAQ: camera trigger for z-stacks ---
-    camera_trigger_line: str = "Dev1/port0/line2"
+    camera_trigger_line: str = "Dev1/port0/line0"    # BNC-2090A USER1 (see below)
+    # The BNC-2090A USER1 / USER2 BNCs are not tied to any DAQ signal: each goes to the
+    # USER1 / USER2 spring terminal, which is wired by hand to a signal terminal (P0.x).
+    # This is that wiring, used to label the DO lines on the Hardware tab.
+    bnc_user_wiring: dict = field(default_factory=lambda: {
+        "USER1": "Dev1/port0/line0", "USER2": "Dev1/port0/line1"})
     camera_trigger_pulse_ms: float = 5.0
 
     # --- ephys rig (MaxWell PC), controlled over SSH ---
