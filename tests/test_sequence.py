@@ -188,3 +188,82 @@ def test_runner_plays_sequence_conditions(tmp_path):
     QTimer.singleShot(0, r.run)
     loop.exec_()
     assert not result["ok"] and "shorter than the minimum" in result["msg"]
+
+
+class _StrictAtcore:
+    """Fake atcore with a real device's habit: SequenceGapTime must be >= a minimum
+    above 0 (also in overlap mode, where the device ignores it)."""
+    RANGES = {"SequenceExposureTime": (1e-4, 100.0), "SequenceGapTime": (2e-5, 100.0)}
+
+    def __init__(self):
+        self.uploaded, self.cur, self.overlap = [], {}, None
+
+    def __getattr__(self, name):
+        return lambda *a: 0
+
+    def AT_SetFloat(self, h, feat, val):
+        lo, hi = self.RANGES.get(feat, (-1e9, 1e9))
+        if not lo <= val <= hi:
+            return 6
+        self.cur[feat] = val
+        return 0
+
+    def AT_GetFloatMin(self, h, feat, ref):
+        ref._obj.value = self.RANGES[feat][0]
+        return 0
+
+    def AT_GetFloatMax(self, h, feat, ref):
+        ref._obj.value = self.RANGES[feat][1]
+        return 0
+
+    def AT_SetBool(self, h, feat, val):
+        self.overlap = bool(val)
+        return 0
+
+    def AT_Command(self, h, cmd):
+        if cmd == "UploadSequenceEvent":
+            self.uploaded.append((self.cur["SequenceExposureTime"], self.cur["SequenceGapTime"]))
+        return 0
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_swept_pair_uploads_within_dmd_limits(overlap):
+    """Two 10 ms pulses, rising-edge constraint swept -10:2.5:10 ms (the reported case:
+    a gap of 0 was refused with AT_ERR_OUTOFRANGE)."""
+    import threading
+    from dendritic_stim.experiment import parse_power_list
+    from dendritic_stim.hardware.mosaic import MosaicDMD, SequenceEvent
+    s = Sequence("pair")
+    a, b = s.add_track("1"), s.add_track("2")
+    pa = s.add_pulse(a.id, 0, 10)
+    pb = s.add_pulse(b.id, 5, 10)
+    s.add_constraint((pb.id, RISE), (pa.id, RISE), name="dt")
+    values = parse_power_list("-10:2.5:10")
+    assert values == [-10, -7.5, -5, -2.5, 0, 2.5, 5, 7.5, 10]
+    items = [(v, s.with_values({"dt": v})) for v in values]
+    def mask_for(on, seq):
+        return on, np.full((2, 2), len(on), np.uint8)
+    _, events, ranges, _ = compile_sequences(items, mask_for, 100, overlap=overlap)
+
+    d = object.__new__(MosaicDMD)
+    d.lib, d.handle, d.lock, d.overlap = _StrictAtcore(), 1, threading.Lock(), False
+    d.abort = lambda: None
+    d.upload_sequence([SequenceEvent(f, exposure_s=e / 1000, gap_s=g / 1000)
+                       for f, e, g in events], overlap=overlap)
+    assert d.lib.overlap is overlap and len(d.lib.uploaded) == len(events)
+    for v in values:                     # each sequence still lasts what was drawn
+        first, n = ranges[v]
+        span = sum(e + g for e, g in d.lib.uploaded[first:first + n])
+        if overlap:
+            span = sum(e for e, _ in d.lib.uploaded[first:first + n])   # gaps ignored
+        assert span * 1000 == pytest.approx(10 + abs(v), abs=1e-6)
+    played = sum(e.exposure_s + e.gap_s for e in d.events)
+    assert played * 1000 == pytest.approx(sum(10 + abs(v) for v in values), abs=1e-6)
+
+
+def test_fit_events_errors():
+    from dendritic_stim.hardware.mosaic import DeviceError, SequenceEvent, fit_events
+    ev = [SequenceEvent(0, exposure_s=1e-4, gap_s=0.0)]
+    assert fit_events(ev, True, (1e-4, 1), (2e-5, 1))[0].gap_s == 2e-5
+    with pytest.raises(DeviceError, match="overlap"):        # no room for the gap
+        fit_events(ev, False, (1e-4, 1), (2e-5, 1))

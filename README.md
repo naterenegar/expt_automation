@@ -430,9 +430,15 @@ estimate includes the before/after time plus about 2 s of SSH overhead per condi
 ## ⚠ Check on the rig
 
 * **Sequences on the DMD.** These are untested on the hardware so far:
-  * `OverlapMode` is set before each sequence plays.
-  * Each event uses `FrameCount 1`, `SequenceExposureTime` = the segment length and
-    `SequenceGapTime` = 0 (or the dark stretch with overlap off).
+  * `OverlapMode` is set before the events are uploaded (and again before each sequence
+    plays).
+  * Each event uses `FrameCount 1`, `SequenceExposureTime` = the segment length in seconds
+    and `SequenceGapTime` = the dark stretch after it (overlap off).
+  * The device refuses a gap of 0 (`AT_ERR_OUTOFRANGE`), even in overlap mode where it
+    ignores the gap. The gap is therefore set to at least the device's minimum
+    (`AT_GetFloatMin(SequenceGapTime)`): in overlap mode just that minimum, with overlap off
+    the missing time is taken from the frame's exposure so the total length is unchanged.
+    An out-of-range error now also names the value and the allowed range.
   * The minimum dT floor is read with `AT_GetFloatMin(SequenceExposureTime)`.
 
   Use *Play on DMD* with a camera (or a photodiode) to check the timing of a short sequence.

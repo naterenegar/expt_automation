@@ -15,7 +15,7 @@ import ctypes
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -43,6 +43,48 @@ class SequenceEvent:
     cycle_count: int = 1
     exposure_s: float = 0.01
     gap_s: float = 0.0
+
+
+def fit_events(events, overlap: bool, exp_range=None, gap_range=None):
+    """Sequence events adjusted to the device's SequenceExposureTime / SequenceGapTime
+    limits ((min, max) in seconds, None = unknown). Raises DeviceError if impossible.
+
+    * Overlap mode: the gap is ignored by the device but must still be a legal value,
+      so it is set to the smallest one (0 is often below the minimum).
+    * Otherwise a gap shorter than the minimum (e.g. 0 between two different frames)
+      takes the missing time from the frame's exposure, so the timing stays the same.
+    """
+    emin, emax = exp_range or (0.0, float("inf"))
+    gmin, gmax = gap_range or (0.0, float("inf"))
+    out = []
+    for i, ev in enumerate(events):
+        exp, gap = ev.exposure_s, ev.gap_s
+        if overlap:
+            gap = gmin
+        elif gap < gmin:
+            exp -= gmin - gap
+            gap = gmin
+        if gap > gmax:
+            raise DeviceError(f"Sequence event {i + 1}: gap {gap * 1000:g} ms is longer than "
+                              f"the DMD maximum {gmax * 1000:g} ms")
+        if exp < emin - 1e-12:
+            raise DeviceError(
+                f"Sequence event {i + 1}: exposure {ev.exposure_s * 1000:g} ms is too short "
+                f"for the DMD (minimum {emin * 1000:g} ms"
+                + (f" + {gmin * 1000:g} ms mirrors-off gap; turn overlap mode on" if
+                   not overlap and gmin > 0 else "") + ")")
+        if exp > emax:
+            raise DeviceError(f"Sequence event {i + 1}: exposure {exp * 1000:g} ms is longer "
+                              f"than the DMD maximum {emax * 1000:g} ms")
+        out.append(SequenceEvent(ev.frame_index, ev.frame_count, ev.cycle_count,
+                                 max(exp, emin), gap))
+    return out
+
+
+def _played(events, overlap):
+    """The events as the device plays them (for durations and the preview): in overlap
+    mode the gaps are ignored."""
+    return [replace(e, gap_s=0.0) for e in events] if overlap else list(events)
 
 
 def _sequence_frame(frames, events, t0, loops, now):
@@ -291,8 +333,9 @@ class MosaicDMD:
         L.AT_GetString.argtypes = [H, W, ctypes.c_wchar_p, ctypes.c_int]
         L.AT_QueueBuffer.argtypes = [H, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int]
         L.AT_Flush.argtypes = [H]
-        if hasattr(L, "AT_GetFloatMin"):
-            L.AT_GetFloatMin.argtypes = [H, W, ctypes.POINTER(ctypes.c_double)]
+        for fn in ("AT_GetFloatMin", "AT_GetFloatMax"):
+            if hasattr(L, fn):
+                getattr(L, fn).argtypes = [H, W, ctypes.POINTER(ctypes.c_double)]
 
     def _call(self, fn: str, *args) -> None:
         with self.lock:
@@ -311,7 +354,24 @@ class MosaicDMD:
         self._call("AT_SetInt", self.handle, feat, int(val))
 
     def set_float(self, feat, val):
-        self._call("AT_SetFloat", self.handle, feat, float(val))
+        try:
+            self._call("AT_SetFloat", self.handle, feat, float(val))
+        except DeviceError as exc:
+            if "OUTOFRANGE" in str(exc):
+                rng = self.float_range(feat)
+                lim = f" (allowed {rng[0]:g} … {rng[1]:g})" if rng else ""
+                raise DeviceError(f"{exc}: {feat} = {float(val):g}{lim}") from None
+            raise
+
+    def float_range(self, feat) -> tuple[float, float] | None:
+        """(min, max) of a float feature as the device reports it now, or None."""
+        try:
+            lo, hi = ctypes.c_double(), ctypes.c_double()
+            self._call("AT_GetFloatMin", self.handle, feat, ctypes.byref(lo))
+            self._call("AT_GetFloatMax", self.handle, feat, ctypes.byref(hi))
+            return lo.value, hi.value
+        except (DeviceError, AttributeError):
+            return None
 
     def min_sequence_exposure_ms(self) -> float | None:
         """Shortest SequenceExposureTime the device accepts (ms), or None if unknown."""
@@ -448,10 +508,17 @@ class MosaicDMD:
         self.command("Expose")
         self._showing(mask, float("inf"))
 
-    def upload_sequence(self, events: list[SequenceEvent]) -> None:
+    def upload_sequence(self, events: list[SequenceEvent], overlap: bool | None = None) -> None:
+        """Times are in seconds (the SDK unit). OverlapMode is set first, because it
+        decides whether the gaps matter; the events are then fitted to the limits the
+        device reports (see fit_events)."""
         self.abort()
+        if overlap is not None:
+            self.set_overlap(overlap)
         self.command("ClearSequenceMemory")
-        self.events = list(events)
+        events = fit_events(events, getattr(self, "overlap", False),
+                            self.float_range("SequenceExposureTime"),
+                            self.float_range("SequenceGapTime"))
         for ev in events:
             self.set_int("FrameIndex", ev.frame_index)
             self.set_int("FrameCount", ev.frame_count)
@@ -459,6 +526,7 @@ class MosaicDMD:
             self.set_float("SequenceExposureTime", ev.exposure_s)
             self.set_float("SequenceGapTime", ev.gap_s)
             self.command("UploadSequenceEvent")
+        self.events = _played(events, getattr(self, "overlap", False))
 
     def set_overlap(self, on: bool) -> None:
         """OverlapMode: no mirrors-off time between sequence frames (gaps ignored)."""
@@ -566,8 +634,15 @@ class SimMosaicDMD:
         self.current = mask
         self._until = float("inf")
 
-    def upload_sequence(self, events):
-        self.events = list(events)
+    # limits like a real device's (seconds); the gap minimum is not 0
+    exp_range = (1e-4, 100.0)
+    gap_range = (1e-5, 100.0)
+
+    def upload_sequence(self, events, overlap=None):
+        if overlap is not None:
+            self.set_overlap(overlap)
+        self.events = _played(fit_events(events, self.overlap, self.exp_range,
+                                         self.gap_range), self.overlap)
 
     def run_sequence(self, start, length, loops=1, continuous=False, wait=False,
                      overlap=None):

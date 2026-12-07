@@ -1012,7 +1012,7 @@ class SequencePanel(QWidget):
         def job(d):
             d.upload_frames(masks)
             d.upload_sequence([SequenceEvent(f, exposure_s=e / 1000, gap_s=g / 1000)
-                               for f, e, g in events])
+                               for f, e, g in events], overlap=overlap)
             d.run_sequence(0, len(events), 1, wait=False, overlap=overlap)
         self.mgr.submit("dmd", job,
                         lambda _: self.hint.setText(

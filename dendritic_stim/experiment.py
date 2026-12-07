@@ -82,7 +82,7 @@ def parse_power_list(text: str) -> list[float]:
     if ":" in text and "," not in text:
         a, step, b = (float(t) for t in text.split(":"))
         n = int(round((b - a) / step)) + 1
-        return [round(a + i * step, 1) for i in range(max(n, 0))]
+        return [round(a + i * step, 6) for i in range(max(n, 0))]
     return [float(t) for t in text.replace(",", " ").split()]
 
 
@@ -282,7 +282,7 @@ class ExperimentRunner(QObject):
                 self.log.emit(f"Uploading {len(events)} sequence event(s), overlap mode "
                               f"{'on' if self.overlap else 'off'}")
                 dmd.upload_sequence([SequenceEvent(f, exposure_s=e / 1000, gap_s=g / 1000)
-                                     for f, e, g in events])
+                                     for f, e, g in events], overlap=self.overlap)
             if use_frame_memory:
                 dmd.prepare_frames(self.t.pulse_ms / 1000.0)
             led.all_off()
