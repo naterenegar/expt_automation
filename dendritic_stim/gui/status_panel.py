@@ -223,7 +223,6 @@ class MaskPreview(QWidget):
         p.setClipRect(r)
         fill = QColor(self.HIGHLIGHT)
         fill.setAlpha(90)
-        labels = []
         for lit in (False, True):                       # highlighted ones on top
             for name, pts in self.rois:
                 if (name in self.active) != lit or len(pts) < 2:
@@ -232,15 +231,10 @@ class MaskPreview(QWidget):
                 if lit:
                     p.setPen(QPen(self.HIGHLIGHT, 2))
                     p.setBrush(fill)
-                    labels.append((name, poly.boundingRect()))
                 else:
                     p.setPen(QPen(QColor(120, 170, 220, 170), 1))
                     p.setBrush(Qt.NoBrush)
                 p.drawPolygon(poly) if len(pts) > 2 else p.drawPolyline(poly)
-        p.setFont(small_font(self, 0.8))
-        p.setPen(self.HIGHLIGHT)
-        for name, br in labels:
-            p.drawText(QPointF(br.right() + 2, br.top() + p.fontMetrics().ascent()), name)
         p.setClipping(False)
 
     def _frame(self):
