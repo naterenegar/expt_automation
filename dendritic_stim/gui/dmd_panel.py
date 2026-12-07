@@ -16,7 +16,9 @@ from PyQt5.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboB
                              QVBoxLayout, QWidget)
 from PyQt5.QtGui import QKeySequence
 
-from ..calibration import display_range, load_stack, matrix_from_settings, summary_text
+from ..calibration import (display_range, load_stack, matrix_from_settings, max_projection,
+                           summary_text)
+from ..imgmeta import describe, frame_map, read_camera_frame
 from ..hardware.mosaic import FRAME_MEMORY_LIMIT, SequenceEvent
 from ..roi import ROI, Alignment, load_rois, roi_mask, save_camera_rois, to_dmd
 from .common import dspin, ispin
@@ -143,6 +145,7 @@ class DmdPanel(QWidget):
         self.z = 0
         self._range = (0.0, 1.0)
         self._mip = None        # max projection, computed on demand
+        self.img_frame = {}     # binning / crop of the loaded image (from its metadata)
         self.unsaved_drawn = False
         self.locked = False
         self._build()
@@ -244,17 +247,33 @@ class DmdPanel(QWidget):
         pv.setSpacing(4)
         h = QHBoxLayout()
         b = QPushButton("Load image / stack…")
-        b.setToolTip("Camera image or z-stack (multi-page TIFF, .npy), at the same binning "
-                     "and crop as the calibration image")
+        b.setToolTip("Camera image or z-stack (multi-page TIFF, .npy). Its binning and "
+                     "crop are read from the image metadata.")
         b.clicked.connect(self.load_image)
+        h.addWidget(b)
+        b = QPushButton("Load folder…")
+        b.setToolTip("A folder with one image per plane, sorted by name (file2 before "
+                     "file10), like ImageJ's Import > Image Sequence")
+        b.clicked.connect(self.load_folder)
         h.addWidget(b)
         b = QPushButton("Fit")
         b.clicked.connect(lambda: self.align.fit())
         h.addWidget(b)
+        h.addStretch(1)
+        h.addWidget(QLabel("Binning"))
+        self.bin_spin = ispin(0, 0, 16)
+        self.bin_spin.setSpecialValueText("?")
+        self.bin_spin.setToolTip(
+            "Camera binning of this image (from its metadata, or set it here).\n"
+            "The image is scaled onto the calibration image's pixels, so ROIs drawn here "
+            "land correctly on the DMD whatever the binning. ? = same as the calibration.")
+        self.bin_spin.valueChanged.connect(self._binning_changed)
+        h.addWidget(self.bin_spin)
+        pv.addLayout(h)
         self.img_lbl = QLabel("no image")
         self.img_lbl.setStyleSheet("color:#555;")
-        h.addWidget(self.img_lbl, 1)
-        pv.addLayout(h)
+        self.img_lbl.setWordWrap(True)
+        pv.addWidget(self.img_lbl)
 
         self.z_row = QWidget()
         h = QHBoxLayout(self.z_row)
@@ -289,7 +308,7 @@ class DmdPanel(QWidget):
             h.addWidget(tb)
         self.tool_btns["select"].setChecked(True)
         self.width_spin = dspin(3, 0.5, 200, 1, 0.5, "px")
-        self.width_spin.setToolTip("Width of 'Line' ROIs, camera px")
+        self.width_spin.setToolTip("Width of 'Line' ROIs, in calibration-image pixels")
         self.width_spin.valueChanged.connect(lambda v: setattr(self.align, "line_width", v))
         self.width_spin.setVisible(False)
         h.addWidget(self.width_spin)
@@ -458,6 +477,8 @@ class DmdPanel(QWidget):
         self.files[key] = {"path": path, "label": label, "names": [], "align": a,
                            "aligned": camera or bool(saved.get("aligned", False)),
                            "camera": camera}
+        if camera:
+            self._rebase_camera_rois(path, rois)
         for roi in rois:
             name, n = roi.name, 2
             while name in self.rois:
@@ -483,6 +504,18 @@ class DmdPanel(QWidget):
         self.file_combo.blockSignals(False)
         self.align_box.setVisible(True)
         self._activate(key)
+
+    def _rebase_camera_rois(self, path, rois):
+        """Drawn-ROI files store calibration-image pixels of the calibration in use when
+        they were saved. If that one had another binning / crop, convert."""
+        try:
+            saved = json.loads(open(path).read()).get("frame")
+        except Exception:
+            saved = None
+        k, ox, oy = frame_map(saved, self.cal_frame())
+        if (k, ox, oy) != (1.0, 0.0, 0.0):
+            for r in rois:
+                r.raw = r.vertices = np.asarray(r.vertices, float) * k + (ox, oy)
 
     def add_roi(self, roi):
         self.rois[roi.name] = roi
@@ -551,19 +584,32 @@ class DmdPanel(QWidget):
         if path:
             self.set_image(path)
 
+    def load_folder(self):
+        path = QFileDialog.getExistingDirectory(
+            self, "Folder of images (one per plane)", os.path.dirname(self._image_path))
+        if path:
+            self.set_image(path)
+
     def set_image(self, path):
+        from PyQt5.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             stack = load_stack(path)
+            self._range = display_range(stack)
+            frame = read_camera_frame(path)
         except Exception as exc:
+            QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, "Image", f"Could not load {path}:\n{exc}")
             return
+        QApplication.restoreOverrideCursor()
         self._image_path = os.path.abspath(path)
         self.stack, self._mip = stack, None
-        self._range = display_range(stack)
-        nz, h, w = stack.shape
-        self.img_lbl.setText(f"{os.path.basename(path)}  ({w}×{h} px"
-                             f"{f', {nz} planes' if nz > 1 else ''})")
-        self.img_lbl.setToolTip(self._image_path)
+        self.img_frame = frame
+        self.bin_spin.blockSignals(True)
+        self.bin_spin.setValue(int(frame.get("binning", 0) or 0))
+        self.bin_spin.blockSignals(False)
+        self._update_img_label()
+        nz = stack.shape[0]
         self.z_row.setVisible(nz > 1)
         self.z_slider.blockSignals(True)
         self.z_slider.setRange(0, nz - 1)
@@ -586,13 +632,52 @@ class DmdPanel(QWidget):
         nz = self.stack.shape[0]
         if self.mip_chk.isChecked() and nz > 1:
             if self._mip is None:
-                self._mip = np.asarray(self.stack).max(axis=0)
+                self._mip = max_projection(self.stack)
             plane = self._mip
             self.z_lbl.setText("max")
         else:
             plane = self.stack[self.z]
             self.z_lbl.setText(f"z {self.z + 1}/{nz}")
-        self.align.set_image(plane_qimage(plane, *self._range), keep_view=not fit)
+        self.align.set_image(plane_qimage(plane, *self._range), keep_view=not fit,
+                             frame=self.image_to_camera())
+
+    # ---------- image binning / crop vs the calibration image ----------
+    def cal_frame(self) -> dict:
+        return dict((self.s.dmd_calibration or {}).get("camera_frame") or {})
+
+    def image_to_camera(self):
+        """(k, ox, oy): loaded image pixels -> calibration-image pixels (the 'camera'
+        pixels that ROIs and the camera -> DMD calibration use)."""
+        return frame_map(self.img_frame, self.cal_frame())
+
+    def _binning_changed(self, v):
+        if v:
+            self.img_frame["binning"] = v
+        else:
+            self.img_frame.pop("binning", None)
+        self._update_img_label()
+        self._show_plane()
+
+    def _update_img_label(self):
+        if self.stack is None:
+            return
+        nz, h, w = self.stack.shape
+        k, ox, oy = self.image_to_camera()
+        text = (f"{os.path.basename(self._image_path)}  ({w}×{h} px"
+                f"{f', {nz} planes' if nz > 1 else ''})")
+        ib, cb = self.img_frame.get("binning"), self.cal_frame().get("binning")
+        warn = ""
+        if k != 1 or ox or oy:
+            text += f" · scaled ×{k:g} to the calibration image"
+            if ox or oy:
+                text += f", shifted {ox:+g}, {oy:+g}"
+        elif bool(ib) != bool(cb) and matrix_from_settings(self.s) is not None:
+            warn = ("calibration binning unknown (DMD calibration tab)" if ib else
+                    "image binning unknown: set it if it differs from the calibration")
+        self.img_lbl.setText(text + (f"  · <span style='color:#d35400'>{warn}</span>"
+                                     if warn else ""))
+        self.img_lbl.setToolTip(f"{self._image_path}\nThis image: {describe(self.img_frame)}"
+                                f"\nCalibration image: {describe(self.cal_frame())}")
 
     # ---------- drawing ROIs ----------
     def _set_tool(self, tool):
@@ -685,7 +770,7 @@ class DmdPanel(QWidget):
         if not path:
             return
         try:
-            save_camera_rois(rois, path, self._image_path)
+            save_camera_rois(rois, path, self._image_path, self.cal_frame())
         except Exception as exc:
             QMessageBox.warning(self, "Save ROIs", f"{path}: {exc}")
             return
@@ -892,6 +977,9 @@ class DmdPanel(QWidget):
             self.cal_lbl.setText(f"Camera → DMD: calibrated ({cal.get('rms', 0):.2f} RMS)")
             self.cal_lbl.setToolTip("ROI file → camera: aligned per file on the image below."
                                     f"\nCamera → DMD: {summary_text(cal)}")
+        if self.stack is not None:               # the calibration's binning may differ
+            self._update_img_label()
+            self._show_plane()
         self._refresh_preview()
 
     def _refresh_preview(self):

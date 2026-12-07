@@ -179,11 +179,14 @@ def load_rois(path: str | Path, class_name: str | None = DEFAULT_CLASS) -> list[
 CAMERA_JSON = "dendritic_stim camera ROIs v1"
 
 
-def save_camera_rois(rois: list[ROI], path: str | Path, image: str = "") -> None:
-    """Save ROIs drawn on a camera image (camera pixels, no alignment needed)."""
+def save_camera_rois(rois: list[ROI], path: str | Path, image: str = "",
+                     frame: dict | None = None) -> None:
+    """Save ROIs drawn on a camera image (camera pixels, no alignment needed).
+    `frame`: binning / crop of the calibration image whose pixels these are."""
     Path(path).write_text(json.dumps({
         "format": CAMERA_JSON,
         "image": image,
+        "frame": frame or {},
         "rois": [{"name": r.name, "shape": r.meta.get("shape", "polygon"),
                   "z": r.meta.get("z"),
                   "points": np.asarray(r.vertices).round(3).tolist()} for r in rois],

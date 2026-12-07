@@ -135,23 +135,31 @@ divider to resize the column. Window and column sizes are remembered between ses
 This avoids the iQ coordinate problem below. ROIs drawn here are in camera pixels from the
 start.
 
-1. **Load image / stack…**: a single image or a z-stack, as a multi-page TIFF (ImageJ
-   stacks and hyperstacks; all planes in file order) or a 3-D `.npy`. Use the same binning
-   and crop as the calibration image.
-   * Uncompressed TIFFs are memory-mapped, so large stacks open quickly.
-   * Contrast is set once for the whole stack.
-2. **Change plane** with the slider, Shift+wheel or PgUp/PgDn. *Max projection* shows the
-   brightest value through the stack.
+1. **Load the image** with one of two buttons:
+   * **Load image / stack…**: a single image, or a z-stack as a multi-page TIFF (ImageJ
+     stacks and hyperstacks; all planes in file order) or a 3-D `.npy`. Uncompressed TIFFs
+     are memory-mapped, so large stacks open quickly.
+   * **Load folder…**: a folder of single images, one plane per file, like ImageJ's
+     *Import › Image Sequence*.
+     * Files are sorted by name with numbers in numeric order, so `img_2` comes before `img_10`.
+     * Only the most common file type in the folder is used.
+     * Planes are read as they are shown, so large sequences don't have to fit in memory.
+
+   Contrast is set once for the whole stack. The image may use any binning (see
+   [Binning and crop](#binning-and-crop)).
+2. **Change plane** with Shift+wheel, the slider or PgUp/PgDn. The plain wheel zooms. *Max
+   projection* shows the brightest value through the stack.
 3. **Pick a tool**:
 
    | Tool | How |
    |---|---|
    | Rectangle | drag; Shift = square |
    | Ellipse | drag; Shift = circle |
-   | Polygon | click the corners. Double-click, press Enter or click the first corner to close. Backspace removes the last corner, and Esc cancels. |
+   | Polygon | click the corners. **Right-click**, double-click, Enter or a click on the first corner closes it. Backspace removes the last corner, and Esc cancels. |
    | Freehand | hold the button and draw the outline; it closes when you let go |
    | Line | hold the button and draw along a dendrite; the ROI is the stroke at the set width (px) |
 
+   A right-click (without dragging) finishes the ROI being drawn, and a right-drag pans.
    A tool stays active, so you can draw several ROIs in a row. Esc returns to *Select*.
 4. **Edit**:
    * In *Select*, click an ROI to select it, and drag (or use the arrow keys) to move it.
@@ -165,6 +173,24 @@ start.
 Drawn ROIs are named D1, D2, … and the list shows the plane each was drawn on. The plane is
 only a note: the DMD pattern is the same 2-D mask whatever the plane.
 
+### Binning and crop
+
+The z-stack and the calibration image usually differ in camera binning. The imaging software
+writes the binning and the capture region into each TIFF's image description. The program
+reads it from:
+* the calibration image (DMD calibration tab, saved with the calibration);
+* the loaded image or stack (for a folder, its first file).
+
+The image is then scaled, and shifted if the crops differ, onto the calibration image's
+pixels. ROIs are always stored in calibration-image pixels, so a ROI drawn on a 4×4-binned
+stack lands on the same mirrors as on a 1×1 image.
+
+The **Binning** box next to the image shows what was read. Set it by hand for files without
+metadata. "?" means the same as the calibration. The calibration tab has the same box, which
+also edits the saved calibration when no image is loaded. Saved drawn-ROI files record the
+calibration binning, and are converted if you load them under a calibration with another
+binning.
+
 ## Aligning iQ ROI files to the camera (ROIs & DMD tab)
 
 iQ draws ROIs on its "live capture" screen region, and the `.rgn` points are pixels of
@@ -173,7 +199,7 @@ means different camera positions depending on how big the capture window was. Th
 coordinates have to be matched to the camera image by hand, once per file:
 
 1. Load the ROI file, then **Load image / stack…** with the camera image the ROIs were drawn on.
-   Save it at the same binning and crop as the calibration image.
+   Its binning is taken into account (see [Binning and crop](#binning-and-crop)).
 2. Line the ROIs up with the structures in the image:
    * Drag any ROI to move all ROIs of that file.
    * **Ctrl+wheel** scales about the cursor (add Shift for fine steps).
@@ -201,8 +227,9 @@ full path is: ROI file → (alignment) → camera px → (calibration) → DMD m
 1. **Project the spot pattern**: a grid of squares (3×3 by default) at known mirror
    positions. Spot 1 is the largest and spot 2 medium, so rotation and mirror flips are
    unambiguous. Spots are numbered row by row in DMD space, as shown in the thumbnail.
-2. **Image it** on a flat fluorescent sample with the *same binning and crop* as the images
-   you draw ROIs on. Save as TIFF (16-bit is fine) and load it.
+2. **Image it** on a flat fluorescent sample, save it as TIFF (16-bit is fine) and load it.
+   Its camera binning is read from the metadata, or you can type it in. Images you draw ROIs
+   on may use another binning.
 3. **Click spots 1, 2 and the other spot next to spot 1** (spot 4 on a 3×3 grid). Each click
    snaps to the spot's centre. The other spots are then predicted and found automatically.
    Spots that can't be found (off the image or too faint) are shown dashed red: click near one
@@ -293,6 +320,11 @@ rig is not connected, the run asks before going ahead without recordings. The ru
 estimate includes the before/after time plus about 2 s of SSH overhead per condition.
 
 ## ⚠ Check on the rig
+
+* **Capture region units.** Binning is read from `Binning = n`. The crop offset from
+  `Capture Region = (X0=…, Y0=…)` is assumed to be in *unbinned* sensor pixels. It only
+  matters when the calibration image and the stack have different crops. To check, load a
+  cropped stack and see whether it sits on the same structures as a full-frame image.
 
 * **`.rgn` overlay types.** Type 5 (polygon) is confirmed. Type 4 is assumed to be an ellipse
   filling the box between its 2 points (see `SHAPE_TYPES` in `roi.py`).

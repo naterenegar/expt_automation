@@ -19,7 +19,9 @@ so the orientation (including a mirror flip) can be read off the camera image.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -247,7 +249,13 @@ def summary_text(cal: dict) -> str:
         return "none"
     return (f"{cal.get('model', '?')}, {cal.get('n_spots', '?')} spots, RMS "
             f"{cal.get('rms', float('nan')):.2f} mirrors, image "
-            f"{cal.get('image_size', '?')}, saved {cal.get('created', '?')}")
+            f"{cal.get('image_size', '?')} ({_frame_text(cal.get('camera_frame'))}), "
+            f"saved {cal.get('created', '?')}")
+
+
+def _frame_text(frame):
+    from .imgmeta import describe
+    return describe(frame)
 
 
 # ---------------------------------------------------------------- images
@@ -281,11 +289,116 @@ def load_image(path: str) -> np.ndarray:
     return a
 
 
-def load_stack(path: str) -> np.ndarray:
-    """(Z, H, W) image stack from a multi-page TIFF (ImageJ hyperstacks: all planes, in
-    file order), a 3-D .npy, or a single image (Z = 1). Keeps the file's dtype, so a
-    16-bit stack takes 2 bytes/pixel; uncompressed TIFFs are memory-mapped."""
+IMAGE_EXTS = (".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp", ".npy")
+
+
+def _natural_key(path) -> list:
+    """file2 < file10 (like ImageJ's Import > Image Sequence)."""
+    return [int(t) if t.isdigit() else t.lower()
+            for t in re.split(r"(\d+)", Path(path).name)]
+
+
+def sequence_files(folder) -> list[Path]:
+    """Image files of a folder in natural name order. Only the most common file type
+    is used, so a stray PNG next to the TIFFs is ignored."""
+    files = [f for f in Path(folder).iterdir()
+             if f.is_file() and f.suffix.lower() in IMAGE_EXTS and not f.name.startswith(".")]
+    if not files:
+        return []
+    kind = lambda f: ".tif" if f.suffix.lower() == ".tiff" else f.suffix.lower()  # noqa
+    exts = [kind(f) for f in files]
+    common = max(set(exts), key=exts.count)
+    return sorted((f for f in files if kind(f) == common), key=_natural_key)
+
+
+def _read_plane(path) -> np.ndarray:
     p = str(path)
+    if p.lower().endswith(".npy"):
+        a = np.load(p)
+    else:
+        a = None
+        if p.lower().endswith((".tif", ".tiff")):
+            try:
+                import tifffile
+                a = tifffile.imread(p, key=0)
+            except ImportError:
+                pass
+        if a is None:
+            from PIL import Image
+            with Image.open(p) as im:
+                a = np.array(im)
+    a = np.asarray(a)
+    if a.ndim == 3 and a.shape[-1] in (3, 4):
+        a = a[..., :3].mean(axis=-1)
+    while a.ndim > 2:
+        a = a[0]
+    return a
+
+
+class ImageSequence:
+    """A folder of single images used as a (Z, H, W) stack. Planes are read on demand
+    (a few are cached), so big sequences don't have to fit in memory. Supports
+    len(), .shape, .dtype, seq[z] and seq[z_slice, y_slice, x_slice]."""
+
+    ndim = 3
+
+    def __init__(self, folder, files=None):
+        self.folder = Path(folder)
+        self.files = list(files) if files is not None else sequence_files(folder)
+        if not self.files:
+            raise ValueError(f"No images in {folder}")
+        first = _read_plane(self.files[0])
+        self.dtype = first.dtype
+        self.shape = (len(self.files),) + first.shape
+        self._cache = {0: first}
+
+    def __len__(self):
+        return self.shape[0]
+
+    def plane(self, z: int) -> np.ndarray:
+        z = int(z) % len(self)
+        a = self._cache.get(z)
+        if a is None:
+            a = _read_plane(self.files[z])
+            if a.shape != self.shape[1:]:
+                raise ValueError(f"{self.files[z].name} is {a.shape[1]}×{a.shape[0]}, the "
+                                 f"others {self.shape[2]}×{self.shape[1]}")
+            if len(self._cache) >= 8:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[z] = a
+        return a
+
+    def __getitem__(self, idx):
+        if not isinstance(idx, tuple):
+            idx = (idx,)
+        z, rest = idx[0], idx[1:]
+        if isinstance(z, (int, np.integer)):
+            return self.plane(z)[rest] if rest else self.plane(z)
+        zs = range(len(self))[z]
+        return np.stack([self.plane(i)[rest] if rest else self.plane(i) for i in zs])
+
+    def __array__(self, dtype=None, copy=None):
+        a = np.stack([self.plane(i) for i in range(len(self))])
+        return a.astype(dtype) if dtype is not None else a
+
+
+def max_projection(stack) -> np.ndarray:
+    """Max over z, one plane at a time (works for ImageSequence without loading all)."""
+    out = np.array(stack[0], copy=True)
+    for z in range(1, stack.shape[0]):
+        np.maximum(out, stack[z], out=out)
+    return out
+
+
+def load_stack(path: str):
+    """(Z, H, W) image stack from a folder of images (one plane per file, natural name
+    order, like ImageJ's Import > Image Sequence), a multi-page TIFF (ImageJ hyperstacks:
+    all planes, in file order), a 3-D .npy, or a single image (Z = 1). Keeps the file's
+    dtype, so a 16-bit stack takes 2 bytes/pixel; uncompressed TIFFs are memory-mapped
+    and folders are read plane by plane."""
+    p = str(path)
+    if Path(p).is_dir():
+        return ImageSequence(p)
     a = None
     if p.lower().endswith(".npy"):
         a = np.load(p, mmap_mode="r")
@@ -300,9 +413,9 @@ def load_stack(path: str) -> np.ndarray:
             except Exception:
                 a = tifffile.imread(p)
         else:
-            from PIL import Image, ImageSequence
+            from PIL import Image, ImageSequence as PilSequence
             with Image.open(p) as im:
-                a = np.stack([np.array(f) for f in ImageSequence.Iterator(im)])
+                a = np.stack([np.array(f) for f in PilSequence.Iterator(im)])
     if a is None:
         a = load_image(p)
     a = np.asarray(a) if not isinstance(a, np.memmap) else a

@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import (QBrush, QColor, QFont, QPainterPath, QPainterPathStroker, QPen,
-                         QPixmap, QPolygonF)
+                         QPixmap, QPolygonF, QTransform)
 from PyQt5.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsPolygonItem,
                              QGraphicsSimpleTextItem)
 
@@ -27,12 +27,14 @@ HELP = {
               "on its own) · Ctrl+wheel scales the file being aligned · arrow keys nudge",
     "rect": "Drag a rectangle · Shift: square",
     "ellipse": "Drag an ellipse · Shift: circle",
-    "polygon": "Click the corners · double-click, Enter or click the first corner to close · "
-               "Backspace undoes a corner · Esc cancels",
-    "freehand": "Hold the button and draw the outline; it closes when you let go",
+    "polygon": "Click the corners · right-click, double-click, Enter or a click on the first "
+               "corner closes it · Backspace undoes a corner · Esc cancels",
+    "freehand": "Hold the button and draw the outline; it closes when you let go "
+                "(or right-click)",
     "line": "Hold the button and draw along the structure; the line gets the set width",
 }
-COMMON_HELP = "wheel zooms · right-drag pans · Shift+wheel or PgUp/PgDn changes the plane"
+COMMON_HELP = ("wheel zooms · Shift+wheel or PgUp/PgDn changes the plane · right-drag pans · "
+               "right-click finishes the ROI being drawn")
 
 
 def stroke_outline(pts: np.ndarray, width: float) -> np.ndarray:
@@ -84,7 +86,9 @@ class RoiAlignView(ImageView):
         self._update_help()
 
     # -------------------------------------------------------------- content
-    def set_image(self, qimg, keep_view=False):
+    def set_image(self, qimg, keep_view=False, frame=(1.0, 0.0, 0.0)):
+        """frame = (k, ox, oy): image pixels -> scene (calibration camera pixels),
+        scene = image * k + (ox, oy). Set from the two images' binning and crop."""
         sc = self.scene()
         if self._pix is not None:
             sc.removeItem(self._pix)
@@ -92,9 +96,11 @@ class RoiAlignView(ImageView):
         old = QRectF(self._img_rect)
         self._img_rect = QRectF()
         if qimg is not None:
+            k, ox, oy = frame
             self._pix = sc.addPixmap(QPixmap.fromImage(qimg))
             self._pix.setZValue(-1)
-            self._img_rect = QRectF(0, 0, qimg.width(), qimg.height())
+            self._pix.setTransform(QTransform(k, 0, 0, k, ox, oy))
+            self._img_rect = QRectF(ox, oy, qimg.width() * k, qimg.height() * k)
         self._update_rect()
         if not (keep_view and old == self._img_rect):
             self.fit()
@@ -258,6 +264,8 @@ class RoiAlignView(ImageView):
         return []
 
     def mousePressEvent(self, ev):
+        if ev.button() == Qt.RightButton:
+            self._rclick = ev.pos()               # a click (not a drag) finishes the ROI
         if ev.button() != Qt.LeftButton:
             return super().mousePressEvent(ev)
         self.setFocus()
@@ -318,6 +326,12 @@ class RoiAlignView(ImageView):
         super().mouseMoveEvent(ev)
 
     def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.RightButton:
+            start, self._rclick = getattr(self, "_rclick", None), None
+            super().mouseReleaseEvent(ev)          # ends a pan
+            if start is not None and (ev.pos() - start).manhattanLength() <= 4:
+                self._right_click()
+            return
         if ev.button() == Qt.LeftButton and self._drag is not None:
             start, names = self._drag
             self._drag = None
@@ -338,7 +352,18 @@ class RoiAlignView(ImageView):
             return
         super().mouseReleaseEvent(ev)
 
+    def _right_click(self):
+        """Finish the ROI being drawn."""
+        if self._draft is None or self.locked:
+            return
+        if self.tool == "polygon":
+            if len(self._draft) >= 3:
+                self._finish()
+        elif self.tool in ("freehand", "line") and len(self._draft) >= 2:
+            self._finish()
+
     def wheelEvent(self, ev):
+        # Shift+wheel arrives as horizontal scrolling on some systems: use either axis
         delta = ev.angleDelta().y() or ev.angleDelta().x()
         if ev.modifiers() & Qt.ControlModifier:
             if not self.locked and self._active and self.tool == "select":

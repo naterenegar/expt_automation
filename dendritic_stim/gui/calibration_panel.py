@@ -154,6 +154,7 @@ class CalibrationPanel(QWidget):
         self.mgr = manager
         self.img = None
         self.img_name = ""
+        self.cam_frame = dict((settings.dmd_calibration or {}).get("camera_frame") or {})
         self.result = None
         self._history = []          # clicked spot indices, for Undo
         self._build()
@@ -202,8 +203,8 @@ class CalibrationPanel(QWidget):
         g = QGroupBox("2 · Camera image of the pattern")
         f = QFormLayout(g)
         lbl = QLabel("Image the pattern on a flat fluorescent sample (e.g. a dye-coated "
-                     "slide) with the <b>same camera binning and crop</b> as the images you "
-                     "draw ROIs on. Save it as TIFF and load it here.")
+                     "slide) and save it as TIFF. Its binning is read from the image "
+                     "metadata; images you draw ROIs on may use a different binning.")
         lbl.setWordWrap(True)
         f.addRow(lbl)
         h = QHBoxLayout()
@@ -218,6 +219,15 @@ class CalibrationPanel(QWidget):
         self.img_lbl = QLabel("no image")
         self.img_lbl.setWordWrap(True)
         f.addRow(self.img_lbl)
+        self.bin_spin = ispin(int(self.cam_frame.get("binning", 0) or 0), 0, 16)
+        self.bin_spin.setSpecialValueText("unknown")
+        self.bin_spin.setPrefix("")
+        self.bin_spin.setToolTip(
+            "Camera binning of the calibration image (from its metadata; set it by hand if "
+            "the file has none). ROIs drawn on images with another binning are rescaled.\n"
+            "With no image loaded this edits the saved calibration.")
+        self.bin_spin.valueChanged.connect(self._binning_changed)
+        f.addRow("Camera binning", self.bin_spin)
         lv.addWidget(g)
 
         g = QGroupBox("3 · Mark the spots")
@@ -357,7 +367,20 @@ class CalibrationPanel(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Image", f"Could not read {p}:\n{exc}")
             return
-        self.set_image(img, os.path.basename(p))
+        from ..imgmeta import read_camera_frame
+        self.set_image(img, os.path.basename(p), read_camera_frame(p))
+
+    def _binning_changed(self, v):
+        if v:
+            self.cam_frame["binning"] = v
+        else:
+            self.cam_frame.pop("binning", None)
+        cal = self.s.dmd_calibration
+        if self.img is None and cal and cal.get("matrix") is not None:
+            cal["camera_frame"] = dict(self.cam_frame)   # describes the saved calibration
+            self.s.save()
+            self._show_saved()
+            self.calibration_saved.emit()
 
     def practice_image(self):
         w, h = self.dmd_size()
@@ -365,10 +388,16 @@ class CalibrationPanel(QWidget):
         self.set_image(cal.synthetic_image(self._mask, T, seed=None).astype(np.float32),
                        "simulated practice image")
 
-    def set_image(self, img, name):
+    def set_image(self, img, name, frame=None):
+        from ..imgmeta import describe
         self.img, self.img_name = img, name
+        self.cam_frame = dict(frame or {})
+        self.bin_spin.blockSignals(True)
+        self.bin_spin.setValue(int(self.cam_frame.get("binning", 0) or 0))
+        self.bin_spin.blockSignals(False)
         self.img_lbl.setText(f"{name}: {img.shape[1]}×{img.shape[0]} px, "
-                             f"{img.min():.0f}…{img.max():.0f}")
+                             f"{img.min():.0f}…{img.max():.0f}, "
+                             f"{describe(self.cam_frame) if frame else 'no camera metadata'}")
         self.view.set_image(to_qimage(img))
         self.spots = cal.Spots(self.spots.dmd)
         self._history = []
@@ -530,6 +559,7 @@ class CalibrationPanel(QWidget):
             "image_size": f"{self.img.shape[1]}×{self.img.shape[0]}" if self.img is not None
             else "?",
             "dmd_size": f"{w}×{h}",
+            "camera_frame": dict(self.cam_frame),
             "created": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "spots_dmd": [list(map(float, self.spots.dmd[i])) for i in r.indices],
             "spots_camera": [list(map(float, self.spots.cam[i])) for i in r.indices],
