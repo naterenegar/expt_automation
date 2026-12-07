@@ -7,7 +7,6 @@ A PyQt5 GUI for automating optogenetic ROI stimulation. It controls:
 | Prior OptiScan III stage + focus | USB COM port (`P`, `G`, `V`, `$`, `I`, `COMP,0`) | `hardware/prior.py` |
 | CoolLED pE-800 | USB COM port (`LAMS`, `CSX?`, `CxIXn`, `CxN/F`, `CxS`, `CSF`) | `hardware/coolled.py` |
 | Andor Mosaic 3 DMD | SDK3 `atcore.dll` via ctypes (frame memory, sequences, Live) | `hardware/mosaic.py` |
-| Camera trigger (Z-stack) | NI PCIe-6321 digital output via `nidaqmx` | `hardware/daq.py` |
 
 LEDs are shown and planned **by wavelength** (sorted ascending). The pE-800 channel letters
 are internal only: a condition stores e.g. `470` nm, and the runner looks up which channel
@@ -23,7 +22,7 @@ real LED and stage while the DMD is switched off.
 pip install -r requirements.txt
 python -m dendritic_stim                      # per-device settings from last time
 python -m dendritic_stim --simulate           # simulate everything
-python -m dendritic_stim --simulate dmd cam   # simulate only these; the rest is real
+python -m dendritic_stim --simulate dmd ephys   # simulate only these; the rest is real
 python -m dendritic_stim --hardware           # everything real
 python -m dendritic_stim --no-connect         # start without connecting anything
 ```
@@ -120,8 +119,13 @@ divider to resize the column. Window and column sizes are remembered between ses
      steps/µm (0.02 µm/step); change it as "µm / step Z" on the Hardware tab.
    * Z jogs and Z-stacks set the focus step (`C`, whole steps), read it back, then move with
      `U`/`D`. A red warning appears if the step the controller reports is far from the request.
-   * Z-stack runs bottom → top. A camera TTL is sent at each plane if the camera trigger is
-     connected.
+   * Z-stack runs bottom → top and needs the DMD. At each plane it waits *Dwell before
+     light*, then shows a white mask (all mirrors on) for *Exposure*, as a one-event DMD
+     sequence. The camera is triggered by the DMD's exposure-active output, so the program
+     sends no camera trigger of its own. The time between planes isn't critical: it is
+     set by the stage moves and the dwell.
+   * The LED is not switched by the Z-stack: set it in the LED box first.
+   * A Z-stack and an experiment can't run at the same time (both use the DMD).
    * To set the limits, focus on the bottom and press *Set Z* on the Bottom line, then focus
      on the top and press *Set Z* on the Top line. This switches *Relative to current Z* off,
      since the limits are now absolute positions.
@@ -358,19 +362,6 @@ reports 0 devices, the error lists which DLLs from the SDK folder were actually 
 To test outside the GUI:
 
     python -c "from dendritic_stim.hardware.mosaic import MosaicDMD; print(MosaicDMD(r'C:\Program Files\Andor Mosaic 3 SDK\sdk\atcore.dll').description)"
-
-## Camera TTL on the BNC-2090A (Hardware tab → Camera trigger)
-
-The **USER1** and **USER2** BNCs on the BNC-2090A are not tied to any DAQ signal. Each one
-goes to the USER1 / USER2 spring terminal on the front panel. Run a wire from that terminal
-to the terminal of the signal you want on the BNC.
-
-* The camera TTL is a digital output line. Wire **P0.0 → USER1** (and **P0.1 → USER2** if you
-  need a second line).
-* The *DO line* list labels the lines to match: `Dev1/port0/line0  (P0.0 → USER1 BNC)`.
-  The default camera line is USER1.
-* If you wire other terminals, change `bnc_user_wiring` in the settings file
-  (`{"USER1": "Dev1/port0/line0", "USER2": "Dev1/port0/line1"}`) so the labels stay right.
 
 ## Ephys recordings over SSH (Hardware tab → Ephys rig)
 

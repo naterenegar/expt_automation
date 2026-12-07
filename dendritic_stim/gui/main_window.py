@@ -66,6 +66,8 @@ class MainWindow(QMainWindow):
         self.dmd_panel.rois_changed.connect(self.exp_panel.rois_updated)
         self.dmd_panel.rois_changed.connect(self.seq_panel.rois_updated)
         self.exp_panel.run_state_changed.connect(self._running)
+        self.exp_panel.dmd_busy = lambda: (
+            "A Z-stack is running (it uses the DMD)" if self.stage_panel._zworker else "")
         self.mgr.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.mgr.state_changed.connect(self._device_message)
 
@@ -185,6 +187,7 @@ class MainWindow(QMainWindow):
         self.seq_panel.set_locked(running, {c.seq for c in self.exp_panel.model.conds
                                             if c.seq})
         self.cal_panel.set_locked(running)
+        self.stage_panel.set_dmd_busy(running)
         self.hw_panel.set_busy(running)
         self.status_panel.set_locked(running)
 

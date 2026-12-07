@@ -701,6 +701,10 @@ class ExperimentPanel(QWidget):
         self.log_box.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {msg}")
 
     def run(self):
+        busy = getattr(self, "dmd_busy", lambda: "")()
+        if busy:
+            QMessageBox.information(self, "Run", busy)
+            return
         led, dmd = self.mgr.dev("led"), self.mgr.dev("dmd")
         missing = [LABELS[n] for n, d in (("led", led), ("dmd", dmd)) if d is None]
         if missing:

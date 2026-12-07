@@ -16,10 +16,9 @@ _OLD_EPHYS_FILENAMES = ("{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_
 class Settings:
     # --- per-device simulation / auto-connect at startup ---
     sim: dict = field(default_factory=lambda: {"stage": True, "led": True, "dmd": True,
-                                               "cam": True, "ephys": True})
+                                               "ephys": True})
     autoconnect: dict = field(default_factory=lambda: {"stage": True, "led": True,
-                                                       "dmd": True, "cam": True,
-                                                       "ephys": True})
+                                                       "dmd": True, "ephys": True})
 
     # --- Prior OptiScan III stage ---
     stage_port: str = "COM3"
@@ -58,14 +57,6 @@ class Settings:
     # {path: {"sx", "sy", "tx", "ty", "aligned": bool, "image": path of the image used}}
     roi_alignments: dict = field(default_factory=dict)
 
-    # --- NI DAQ: camera trigger for z-stacks ---
-    camera_trigger_line: str = "Dev1/port0/line0"    # BNC-2090A USER1 (see below)
-    # The BNC-2090A USER1 / USER2 BNCs are not tied to any DAQ signal: each goes to the
-    # USER1 / USER2 spring terminal, which is wired by hand to a signal terminal (P0.x).
-    # This is that wiring, used to label the DO lines on the Hardware tab.
-    bnc_user_wiring: dict = field(default_factory=lambda: {
-        "USER1": "Dev1/port0/line0", "USER2": "Dev1/port0/line1"})
-    camera_trigger_pulse_ms: float = 5.0
 
     # --- ephys rig (MaxWell PC), controlled over SSH ---
     ephys_host: str = ""                  # host or alias from ~/.ssh/config
@@ -93,7 +84,8 @@ class Settings:
     zstack_bottom_um: float = -20.0
     zstack_top_um: float = 20.0
     zstack_step_um: float = 1.0
-    zstack_dwell_s: float = 0.2
+    zstack_dwell_s: float = 0.2           # wait at each plane before the light
+    zstack_exposure_ms: float = 50.0      # white DMD mask per plane (triggers the camera)
 
     def save(self, path: Path = CONFIG_PATH) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,6 +109,7 @@ class Settings:
             s.ephys_filename = d.ephys_filename     # an old default: upgrade it
         for attr in ("sim", "autoconnect"):   # fill in devices missing from old files
             merged = dict(getattr(d, attr))
-            merged.update(getattr(s, attr) or {})
+            merged.update({k: v for k, v in (getattr(s, attr) or {}).items()
+                           if k in merged})       # devices that no longer exist: dropped
             setattr(s, attr, merged)
         return s

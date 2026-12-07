@@ -98,7 +98,7 @@ def test_device_manager_threads_and_partial_simulation(stage):
     _dev.port.close()                      # free the pty for the manager's driver
     app = QApplication.instance() or QApplication([])  # noqa: F841
     s = Settings()
-    s.sim = {"stage": False, "led": True, "dmd": True, "cam": True}
+    s.sim = {"stage": False, "led": True, "dmd": True}
     s.stage_port = fake.port
     s.save = lambda *a, **k: None          # don't touch the user's settings file
     mgr = DeviceManager(s)
@@ -201,12 +201,3 @@ def test_led_deselect_lit_line(csx_set):
         dev.port.close()
         fake.close()
 
-
-def test_bnc_user_labels():
-    from dendritic_stim.hardware.daq import line_label, line_of, terminal_name
-    w = {"USER1": "Dev1/port0/line0", "USER2": "Dev1/port0/line1"}
-    assert terminal_name("Dev1/port0/line5") == "P0.5"
-    assert line_label("Dev1/port0/line0", w) == "Dev1/port0/line0  (P0.0 → USER1 BNC)"
-    assert line_label("Dev1/port0/line2", w) == "Dev1/port0/line2  (P0.2)"
-    for line in ("Dev1/port0/line0", "Dev1/port0/line2", "Dev1/PFI3"):
-        assert line_of(line_label(line, w)) == line

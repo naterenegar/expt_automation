@@ -8,7 +8,6 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGr
                              QPushButton, QVBoxLayout, QWidget)
 
 from ..devices import DEVICE_NAMES, LABELS
-from ..hardware.daq import line_label, line_of, list_do_lines
 from ..recording import FILENAME_FIELDS, check_template
 from .common import Lamp, dspin, ispin
 
@@ -66,19 +65,6 @@ class HardwarePanel(QWidget):
         dll_btn.clicked.connect(self._browse_dll)
         self.dmd_idx = ispin(s.dmd_index, -1, 16)
         self.dmd_idx.setSpecialValueText("auto (find the Mosaic)")
-        wiring = s.bnc_user_wiring
-        lines = sorted(set(list_do_lines()) | set(wiring.values()) | {s.camera_trigger_line})
-        self.cam_line = QComboBox()
-        self.cam_line.setEditable(True)
-        self.cam_line.addItems([line_label(l, wiring) for l in lines])
-        self.cam_line.setCurrentText(line_label(s.camera_trigger_line, wiring))
-        self.cam_line.setToolTip(
-            "Digital output for the camera TTL.\nBNC-2090A: the USER1 / USER2 BNCs go to the "
-            "USER1 / USER2 spring terminals,\nwhich must be wired to the line's terminal: " +
-            ", ".join(f"{line_label(l, {}).split()[-1].strip('()')} → {u}"
-                      for u, l in wiring.items()) +
-            " (labels from bnc_user_wiring in the settings file).")
-        self.cam_pulse = dspin(s.camera_trigger_pulse_ms, 0.1, 1000, 1, 1, "ms")
 
         # ephys rig over ssh
         self.eph_host = QLineEdit(s.ephys_host)
@@ -133,7 +119,6 @@ class HardwarePanel(QWidget):
                       ("µm / step Z", self.um_z)],
             "led": [("COM port", self.led_port)],
             "dmd": [("atcore.dll", _hbox(self.dll, dll_btn)), ("Device index", self.dmd_idx)],
-            "cam": [("DO line", self.cam_line), ("Pulse", self.cam_pulse)],
             "ephys": [("SSH host", self.eph_host), ("Command", self.eph_cmd),
                       ("File name", self.eph_name), ("", self.eph_preview),
                       ("Ready text", self.eph_ready),
@@ -211,11 +196,8 @@ class HardwarePanel(QWidget):
             s.led_port = self.led_port.currentText()
         elif name == "dmd":
             s.atcore_dll, s.dmd_index = self.dll.text(), self.dmd_idx.value()
-        elif name == "cam":
-            s.camera_trigger_line = line_of(self.cam_line.currentText())
         elif name == "ephys":
             self._apply_ephys()
-        s.camera_trigger_pulse_ms = self.cam_pulse.value()
         s.save()
 
     def _apply_ephys(self):

@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QGr
                              QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout,
                              QWidget)
 
+from ..hardware.mosaic import SequenceEvent
 from ..hardware.prior import Frame
 from .common import dspin, start_worker
 
@@ -25,16 +26,21 @@ def step_ok(want_units: float, got_units: float, um_per_unit: float) -> bool:
 
 class ZStackWorker(QObject):
     """Moves to the bottom plane with an absolute move, then steps up with 'U' using a
-    focus step ('C') that is read back and verified before the stack starts."""
+    focus step ('C') that is read back and verified before the stack starts.
+
+    At each plane: wait the dwell time, then expose an all-on (white) mask on the DMD
+    for the exposure time, as a one-event DMD sequence. The camera is triggered by the
+    DMD's own exposure-active output, so the PC sends no trigger. The time between
+    planes is not critical and is set by the stage moves."""
     step = pyqtSignal(int, int, float)     # i, n, z_user (measured)
     finished = pyqtSignal(bool, str)
 
-    def __init__(self, stage, cam, frame: Frame, bottom_um, step_um, n, dwell_s, trigger,
-                 pulse_ms):
+    def __init__(self, stage, dmd, frame: Frame, bottom_um, step_um, n, dwell_s,
+                 exposure_ms):
         super().__init__()
-        self.stage, self.cam, self.frame = stage, cam, frame
+        self.stage, self.dmd, self.frame = stage, dmd, frame
         self.bottom, self.step_um, self.n = bottom_um, step_um, n
-        self.dwell, self.trigger, self.pulse_ms = dwell_s, trigger, pulse_ms
+        self.dwell, self.exposure_ms = dwell_s, exposure_ms
         self._abort = threading.Event()
 
     def abort(self):
@@ -49,6 +55,10 @@ class ZStackWorker(QObject):
             if not step_ok(want, got, f.um_per_unit_z):
                 raise ValueError(f"controller set the focus step to {got * f.um_per_unit_z:g} "
                                  f"µm instead of {self.step_um:g} µm - stack not started")
+            dmd = self.dmd
+            white = np.ones((dmd.height, dmd.width), np.uint8)
+            dmd.upload_frames([white])
+            dmd.upload_sequence([SequenceEvent(0, exposure_s=self.exposure_ms / 1000.0)])
             u, v, _ = f.to_user(x, y, z0)
             st.move_z(f.to_stage(u, v, self.bottom)[2])
             st.wait_idle()
@@ -59,8 +69,9 @@ class ZStackWorker(QObject):
                     st.focus_up()
                     st.wait_idle()
                 time.sleep(self.dwell)
-                if self.trigger and self.cam is not None:
-                    self.cam.trigger(self.pulse_ms)
+                if self._abort.is_set():
+                    raise InterruptedError
+                dmd.run_sequence(0, 1, 1, wait=True)     # white mask for the exposure
                 self.step.emit(i + 1, self.n, f.to_user(*st.position())[2])
             msg, ok = f"Z-stack done ({self.n} planes)", True
         except InterruptedError:
@@ -68,6 +79,10 @@ class ZStackWorker(QObject):
         except Exception as exc:
             msg, ok = f"Z-stack error: {exc}", False
         finally:
+            try:
+                self.dmd.abort()
+            except Exception:
+                pass
             try:
                 st.move_z(z0)   # return to where we started
                 st.wait_idle()
@@ -248,10 +263,12 @@ class StagePanel(QWidget):
         self.z_top = dspin(s.zstack_top_um, -5000, 5000, 2, 1, "µm")
         self.z_step = dspin(s.zstack_step_um, 0.01, 1000, 2, 0.1, "µm")
         self.z_dwell = dspin(s.zstack_dwell_s, 0, 60, 3, 0.05, "s")
+        self.z_dwell.setToolTip("Wait after the stage reaches a plane, before the light")
+        self.z_exposure = dspin(s.zstack_exposure_ms, 0.1, 60000, 1, 1, "ms")
+        self.z_exposure.setToolTip("White mask on the DMD at each plane. The camera is "
+                                   "triggered by the DMD's exposure-active signal.")
         self.z_relative = QCheckBox("Relative to current Z")
         self.z_relative.setChecked(True)
-        self.z_trigger = QCheckBox("Send camera TTL at each plane")
-        self.z_trigger.setChecked(True)
         for label, spin in (("Bottom (deepest)", self.z_bottom), ("Top", self.z_top)):
             h = QHBoxLayout()
             h.addWidget(spin, 1)
@@ -261,9 +278,9 @@ class StagePanel(QWidget):
             h.addWidget(b)
             f.addRow(label, h)
         f.addRow("Step", self.z_step)
-        f.addRow("Dwell before trigger", self.z_dwell)
+        f.addRow("Dwell before light", self.z_dwell)
+        f.addRow("Exposure (white mask)", self.z_exposure)
         f.addRow(self.z_relative)
-        f.addRow(self.z_trigger)
         self.z_info = QLabel()
         f.addRow(self.z_info)
         h = QHBoxLayout()
@@ -448,11 +465,11 @@ class StagePanel(QWidget):
         stage = self.mgr.dev("stage")
         if stage is None or self._raw is None:
             return
-        cam = self.mgr.dev("cam")
-        if self.z_trigger.isChecked() and cam is None:
-            if QMessageBox.question(self, "Z-stack", "Camera trigger is not connected. Run the "
-                                    "Z-stack without camera triggers?") != QMessageBox.Yes:
-                return
+        dmd = self.mgr.dev("dmd")
+        if dmd is None:
+            QMessageBox.warning(self, "Z-stack", "Connect the DMD first: each plane is "
+                                "exposed with a white mask, which also triggers the camera.")
+            return
         zs = self._z_positions()
         if self.z_relative.isChecked():
             w0 = self.frame.to_user(*self._raw)[2]
@@ -461,11 +478,11 @@ class StagePanel(QWidget):
         s = self.s
         s.zstack_bottom_um, s.zstack_top_um = self.z_bottom.value(), self.z_top.value()
         s.zstack_step_um, s.zstack_dwell_s = self.z_step.value(), self.z_dwell.value()
+        s.zstack_exposure_ms = self.z_exposure.value()
         s.save()
         self.mgr.worker("stage").pause_polling(True)
-        self._zworker = ZStackWorker(stage, cam, self.frame, zs[0], self.z_step.value(),
-                                     len(zs), self.z_dwell.value(), self.z_trigger.isChecked(),
-                                     s.camera_trigger_pulse_ms)
+        self._zworker = ZStackWorker(stage, dmd, self.frame, zs[0], self.z_step.value(),
+                                     len(zs), self.z_dwell.value(), self.z_exposure.value())
         self._zworker.step.connect(lambda i, n, z: self.z_info.setText(
             f"plane {i}/{n}  z = {z:.2f} µm"))
         self._zworker.finished.connect(self._zstack_done)
@@ -473,8 +490,13 @@ class StagePanel(QWidget):
         self.z_stop.setEnabled(True)
         start_worker(self, self._zworker)
 
+    def set_dmd_busy(self, busy):
+        """An experiment owns the DMD: no Z-stack meanwhile."""
+        self._dmd_busy = busy
+        self.z_run.setEnabled(not busy and getattr(self, "_zworker", None) is None)
+
     def _zstack_done(self, ok, msg):
-        self.z_run.setEnabled(True)
+        self.z_run.setEnabled(not getattr(self, "_dmd_busy", False))
         self.z_stop.setEnabled(False)
         self.z_info.setText(msg)
         self._zworker = None
