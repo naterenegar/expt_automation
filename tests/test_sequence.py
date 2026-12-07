@@ -164,7 +164,8 @@ def test_runner_plays_sequence_conditions(tmp_path):
     conds = [Condition("1-3", 470, 5, 2, seq="pair", sweep={"gap": g}) for g in (0, 10)]
     conds.append(Condition("1", 470, 5, 1))              # an ordinary pulse condition too
     r = ExperimentRunner(SimCoolLED(), dmd, conds, rois,
-                         TimingParams(pulse_ms=5, iti_s=0.01, led_settle_s=0), rec,
+                         TimingParams(pulse_ms=5, iti_s=0.01, led_settle_s=0,
+                                      dmd_timed=False), rec,
                          sequences={"pair": s}, overlap=True, min_dt_ms=0.1)
     result, loop = {}, QEventLoop()
     r.finished.connect(lambda ok, msg: (result.update(ok=ok, msg=msg), loop.quit()))
@@ -188,6 +189,67 @@ def test_runner_plays_sequence_conditions(tmp_path):
     QTimer.singleShot(0, r.run)
     loop.exec_()
     assert not result["ok"] and "shorter than the minimum" in result["msg"]
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_dmd_timed_conditions(overlap):
+    """Each condition is one DMD sequence: stimulus + dark ITI, looped once per trial.
+    The LED is switched once per condition, never during the trials."""
+    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt5.QtWidgets import QApplication
+    from dendritic_stim.experiment import Condition, ExperimentRunner, TimingParams
+    from dendritic_stim.hardware.coolled import SimCoolLED
+    from dendritic_stim.hardware.mosaic import SimMosaicDMD
+    from dendritic_stim.roi import ROI
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    sq = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], float)
+    rois = {n: ROI(n, sq + 20 * k) for k, n in enumerate("123")}
+    s = Sequence("pair")
+    a, b = s.add_track("1"), s.add_track("2-3")
+    s.add_pulse(a.id, 0, 5)
+    s.add_pulse(b.id, 8, 5)
+    dmd, led = SimMosaicDMD(), SimCoolLED()
+    calls, led_on = [], []
+    orig = dmd.run_sequence
+    dmd.run_sequence = lambda *a, **k: (calls.append((a, k)), orig(*a, **k))
+    orig_on = led.set_on
+    led.set_on = lambda ch, on: (led_on.append(on), orig_on(ch, on))
+    conds = [Condition("1-3", 470, 5, 3, seq="pair"), Condition("1", 470, 5, 4)]
+    t = TimingParams(pulse_ms=5, iti_s=0.05, led_settle_s=0, inter_condition_s=0)
+    r = ExperimentRunner(led, dmd, conds, rois, t, None, sequences={"pair": s},
+                         overlap=overlap, min_dt_ms=0.1)
+    rows = []
+    r.trial_done.connect(lambda i, k, n: rows.append((i, k)))
+    result, loop = {}, QEventLoop()
+    r.finished.connect(lambda ok, msg: (result.update(ok=ok, msg=msg), loop.quit()))
+    QTimer.singleShot(0, r.run)
+    QTimer.singleShot(10000, loop.quit)
+    loop.exec_()
+    assert result.get("ok"), result
+    # one run_sequence per condition, looped ntrials times
+    assert [c[0][2] for c in calls] == [3, 4]
+    # LED: on once per condition (plus the offs), nothing per trial
+    assert led_on.count(True) == 2
+    assert rows == [(0, 1), (0, 2), (0, 3), (1, 1), (1, 2), (1, 3), (1, 4)]
+    # every condition's events end with the ITI dark on the all-off frame
+    off = next(j for j, m in enumerate(dmd.frames) if not m.any())
+    for (start, n, _), _k in calls:
+        evs = dmd.events[start:start + n]
+        assert evs[-1].frame_index == off
+        total = sum(e.cycle_count * (e.exposure_s + e.gap_s) for e in evs)
+        stim = 0.013 if n > 2 else 0.005
+        assert total == pytest.approx(stim + 0.05, abs=1e-9)
+
+
+def test_fit_events_splits_long_dark():
+    from dendritic_stim.hardware.mosaic import SequenceEvent, fit_events
+    ev = [SequenceEvent(0, exposure_s=0.01), SequenceEvent(1, exposure_s=25.0)]
+    for overlap in (True, False):
+        out = fit_events(ev, overlap, (1e-4, 10.0), (2e-5, 10.0))
+        assert out[1].cycle_count == 3
+        assert sum(e.cycle_count * (e.exposure_s + (0 if overlap else e.gap_s))
+                   for e in out) == pytest.approx(25.01)
 
 
 class _StrictAtcore:

@@ -405,7 +405,8 @@ def sweep_label(sweep: dict) -> str:
     return "_".join(f"{k}-{num(v)}ms" for k, v in sweep.items())
 
 
-def compile_sequences(items, mask_for, limit: int, overlap: bool = True):
+def compile_sequences(items, mask_for, limit: int, overlap: bool = True,
+                      tail_ms: float = 0.0):
     """Hardware program for several (key, Sequence) items.
 
     One DMD frame per unique combination of ROI ON states. mask_for(on, seq) -> (frame
@@ -415,6 +416,9 @@ def compile_sequences(items, mask_for, limit: int, overlap: bool = True):
     overlap=True (the DMD's OverlapMode: no mirrors-off time between frames, gap times
     ignored): every segment is an event, dark stretches show the all-off frame.
     overlap=False: dark stretches become the gap after the previous frame.
+
+    tail_ms > 0: each sequence ends with that much dark (the all-off frame), so it can
+    be looped as one trial + inter-trial interval.
 
     Returns (masks, events, ranges, keys): events are (frame index, exposure ms, gap ms),
     ranges {key: (first event, number of events)}, keys the frame key of each mask."""
@@ -447,6 +451,8 @@ def compile_sequences(items, mask_for, limit: int, overlap: bool = True):
             if i + 1 < len(segs) and not segs[i + 1][2]:
                 gap = segs[i + 1][1] - segs[i + 1][0]
             events.append((frame(on, seq), b - a, gap))
+        if tail_ms > 0:
+            events.append((frame((), seq), tail_ms, 0.0))
         ranges[key] = (first, len(events) - first)
     if len(masks) > limit:
         raise ConstraintError(f"The sequences need {len(masks)} different DMD patterns; "

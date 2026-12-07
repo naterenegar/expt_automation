@@ -263,7 +263,9 @@ def test_roi_set_condition(rig_settings, tmp_path):
     want = np.zeros_like(uploaded[0])
     for n in (names[0], names[1], names[3]):
         want |= roi_mask(rois[n], dmd.width, dmd.height)
-    assert len(uploaded) == 1 and np.array_equal(uploaded[0] > 0, want > 0)
+    # the set's mask, and the all-off frame for the dark inter-trial interval
+    assert len(uploaded) == 2 and np.array_equal(uploaded[0] > 0, want > 0)
+    assert not uploaded[1].any()
     doc = json.loads(rec.meta_path.read_text())
     (name, e), = doc["recordings"].items()
     assert name == f"c1_roi-{spec.replace(',', 'n')}" and (tmp_path / f"{name}.dat").exists()

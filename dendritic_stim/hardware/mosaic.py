@@ -53,12 +53,17 @@ def fit_events(events, overlap: bool, exp_range=None, gap_range=None):
       so it is set to the smallest one (0 is often below the minimum).
     * Otherwise a gap shorter than the minimum (e.g. 0 between two different frames)
       takes the missing time from the frame's exposure, so the timing stays the same.
+    * A gapless exposure longer than the maximum (a long dark inter-trial interval) is
+      split into equal repeats with FrameCycleCount.
     """
     emin, emax = exp_range or (0.0, float("inf"))
     gmin, gmax = gap_range or (0.0, float("inf"))
     out = []
     for i, ev in enumerate(events):
-        exp, gap = ev.exposure_s, ev.gap_s
+        exp, gap, cycles = ev.exposure_s, ev.gap_s, ev.cycle_count
+        if exp > emax and ev.frame_count == 1 and (overlap or gap == 0):
+            k = int(np.ceil(exp / (emax * 0.999)))
+            exp, cycles = exp / k, cycles * k
         if overlap:
             gap = gmin
         elif gap < gmin:
@@ -76,7 +81,7 @@ def fit_events(events, overlap: bool, exp_range=None, gap_range=None):
         if exp > emax:
             raise DeviceError(f"Sequence event {i + 1}: exposure {exp * 1000:g} ms is longer "
                               f"than the DMD maximum {emax * 1000:g} ms")
-        out.append(SequenceEvent(ev.frame_index, ev.frame_count, ev.cycle_count,
+        out.append(SequenceEvent(ev.frame_index, ev.frame_count, cycles,
                                  max(exp, emin), gap))
     return out
 

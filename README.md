@@ -49,10 +49,22 @@ Tests: `pytest tests`.
   LED status polling pauses during a run.
 - **Serial replies return as soon as the reply line arrives.** On the emulators, an LED command
   takes about 8 ms and a stage position read about 9 ms.
-- **The DMD is configured once per run** (`prepare_frames`). Each trial then needs only 2 SDK
-  calls (`fire_frame`).
-- **Trials are scheduled start-to-start** (period = pulse + ITI), so command overhead doesn't
-  accumulate.
+- **Trials are timed by the DMD** (*Time trials on the DMD*, on by default). Each condition
+  is one DMD sequence: the stimulus (a pulse, or a sequence from the Sequences tab), then
+  the inter-trial interval as dark (the all-off frame), looped once per trial with
+  `SequenceLoopCount`. The PC starts it with one command, so no PC delay can move a trial.
+  * The LED is switched on once before the condition and off after it, never during the
+    trials: no light reaches the sample while the DMD isn't exposing.
+  * The pulse times in the log and the recordings metadata are the sequence start +
+    k × (stimulus + interval), i.e. the DMD's schedule.
+  * A dark interval longer than the DMD's maximum exposure is split into repeats
+    (`FrameCycleCount`).
+  * Every trial is followed by its interval, the last one too, and Pause takes effect
+    between conditions.
+- **With DMD timing off**, the PC starts each trial: start-to-start scheduling
+  (period = pulse + ITI) from the moment the DMD is told to expose, so command overhead
+  doesn't accumulate. Each trial needs 2 SDK calls (`fire_frame`). Expect a few ms of
+  jitter, and a slow LED or USB reply can delay a trial.
 - **STOP, DMD Abort and the emergency stop bypass the queues**, so they act immediately.
 
 ## Screen size and display scaling

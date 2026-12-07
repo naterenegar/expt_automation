@@ -86,6 +86,7 @@ class Settings:
     # --- experiment timing defaults ---
     pulse_ms: float = 10.0                # DMD exposure per trial
     iti_s: float = 2.0                    # inter-trial interval
+    dmd_timed: bool = True                # one DMD sequence per condition times the trials
     inter_condition_s: float = 5.0        # pause between conditions
     led_settle_s: float = 0.2             # wait after changing LED state
 
