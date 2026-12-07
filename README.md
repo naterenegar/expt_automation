@@ -353,7 +353,7 @@ goes to the USER1 / USER2 spring terminal on the front panel. Run a wire from th
 to the terminal of the signal you want on the BNC.
 
 * The camera TTL is a digital output line. Wire **P0.0 → USER1** (and **P0.1 → USER2** if you
-  need a second line); the BNC shell is the ground.
+  need a second line).
 * The *DO line* list labels the lines to match: `Dev1/port0/line0  (P0.0 → USER1 BNC)`.
   The default camera line is USER1.
 * If you wire other terminals, change `bnc_user_wiring` in the settings file
