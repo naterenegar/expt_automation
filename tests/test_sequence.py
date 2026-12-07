@@ -164,8 +164,7 @@ def test_runner_plays_sequence_conditions(tmp_path):
     conds = [Condition("1-3", 470, 5, 2, seq="pair", sweep={"gap": g}) for g in (0, 10)]
     conds.append(Condition("1", 470, 5, 1))              # an ordinary pulse condition too
     r = ExperimentRunner(SimCoolLED(), dmd, conds, rois,
-                         TimingParams(pulse_ms=5, iti_s=0.01, led_settle_s=0,
-                                      dmd_timed=False), rec,
+                         TimingParams(pulse_ms=5, iti_s=0.01, led_settle_s=0), rec,
                          sequences={"pair": s}, overlap=True, min_dt_ms=0.1)
     result, loop = {}, QEventLoop()
     r.finished.connect(lambda ok, msg: (result.update(ok=ok, msg=msg), loop.quit()))
@@ -173,10 +172,11 @@ def test_runner_plays_sequence_conditions(tmp_path):
     QTimer.singleShot(10000, loop.quit)
     loop.exec_()
     assert result.get("ok"), result
-    # gap 0: [1][2-3] back to back; gap 10: [1][dark][2-3]. Frames: "1", "2-3", "" (dark)
-    assert len(dmd.frames) == 3 and len(dmd.events) == 2 + 3
-    assert [c[1]["overlap"] for c in calls] == [True] * 4 and dmd.overlap
-    assert calls[0][0][:2] == (0, 2) and calls[2][0][:2] == (2, 3)
+    # gap 0: [1][2-3][iti]; gap 10: [1][dark][2-3][iti]; the pulse: [1][iti].
+    # Frames: "1", "2-3", "" (dark). One call per condition, looped once per trial.
+    assert len(dmd.frames) == 3 and len(dmd.events) == 3 + 4 + 2
+    assert [c[1]["overlap"] for c in calls] == [True] * 3 and dmd.overlap
+    assert [c[0][:3] for c in calls] == [(0, 3, 2), (3, 4, 2), (7, 2, 1)]
     assert rec.infos[1]["sequence"]["constraints"]["gap"]["value_ms"] == 10
     assert rec.infos[1]["sequence"]["tracks"][1]["pulses_ms"] == [[15.0, 20.0]]
     assert conds[1].span_ms == 20 and all(c.done for c in conds)

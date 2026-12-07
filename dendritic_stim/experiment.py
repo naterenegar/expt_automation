@@ -50,11 +50,10 @@ class TimingParams:
     iti_s: float = 2.0
     inter_condition_s: float = 5.0
     led_settle_s: float = 0.2
-    led_per_trial: bool = True   # gate LED around each DMD pulse (less stray light)
     extra_per_condition_s: float = 0.0   # e.g. ephys recording before/after + ssh overhead
-    # True: each condition is one DMD sequence (stimulus + dark ITI, looped ntrials times),
-    # so the DMD times every trial. The LED then stays on for the whole condition.
-    dmd_timed: bool = True
+# Trials are always timed by the DMD: each condition is one DMD sequence (stimulus, then
+# the ITI dark), looped once per trial. The LED stays on for the whole condition; no
+# light reaches the sample while the DMD isn't exposing.
 
 
 def generate_conditions(roi_names: list[str], powers: dict[int, list[float]], ntrials: int,
@@ -89,19 +88,13 @@ def parse_power_list(text: str) -> list[float]:
     return [float(t) for t in text.replace(",", " ").split()]
 
 
-# Measured-ish command overheads (serial round trips at 9600 baud, DMD USB calls).
+# Measured-ish command overhead (serial round trips at 9600 baud).
 LED_CMD_S = 0.01
-DMD_TRIAL_OVERHEAD_S = 0.005
 
 
 def condition_duration(c: Condition, t: TimingParams) -> float:
     stim_ms = c.span_ms if c.seq else t.pulse_ms
-    if t.dmd_timed:          # the DMD plays stimulus + ITI for every trial, the last too
-        per_trial = stim_ms / 1000 + t.iti_s
-    else:
-        # trials are scheduled start-to-start: overhead only matters if it exceeds the ITI
-        overhead = DMD_TRIAL_OVERHEAD_S + (2 * LED_CMD_S if t.led_per_trial else 0)
-        per_trial = stim_ms / 1000 + max(t.iti_s, overhead)
+    per_trial = stim_ms / 1000 + t.iti_s     # the DMD plays stimulus + ITI, the last too
     setup = 3 * LED_CMD_S + t.led_settle_s
     return setup + c.ntrials * per_trial + t.inter_condition_s + t.extra_per_condition_s
 
@@ -197,7 +190,7 @@ class ExperimentRunner(QObject):
 
     def _wait_if_paused(self):
         if self._pause.is_set():
-            self.log.emit("Paused (between trials)")
+            self.log.emit("Paused (takes effect between conditions)")
             while self._pause.is_set():
                 if self._abort.is_set():
                     raise _Aborted
@@ -262,62 +255,37 @@ class ExperimentRunner(QObject):
                         names += [n for n in parse_roi_set(t.roi, self.rois) if n not in names]
                 return mask_of(names)
 
-            masks = {r: mask_of(members[r])[1] for r in needed}
-            hw = self.t.dmd_timed
-            if hw:
-                # a single pulse is a one-track sequence; every condition then plays as
-                # one DMD sequence: stimulus, then the ITI dark, looped once per trial
-                for i in todo:
-                    c = self.conds[i]
-                    if not c.seq and c.stim_key() not in played:
-                        sq = Sequence(f"pulse {c.roi}")
-                        sq.add_pulse(sq.add_track(c.roi).id, 0.0, self.t.pulse_ms)
-                        played[c.stim_key()] = sq
-                needed = []
-            frame_idx, seq_ranges = {}, {}
-            frames, events = [], []
-            if played:
-                try:
-                    frames, events, seq_ranges, keys = compile_sequences(
-                        list(played.items()), seq_mask, FRAME_MEMORY_LIMIT, self.overlap,
-                        tail_ms=self.t.iti_s * 1000 if hw else 0.0)
-                except ValueError as exc:
-                    raise RuntimeError(str(exc) + (" (turn off 'Time trials on the DMD' to "
-                                                   "use Live mode)" if hw else "")) from None
-                frame_idx = {k: j for j, k in enumerate(keys)}
-            for r in needed:                              # ROI-set conditions' masks
-                key = mask_of(members[r])[0]
-                if key not in frame_idx:
-                    frame_idx[key] = len(frames)
-                    frames.append(masks[r])
-                frame_idx[r] = frame_idx[key]
-            use_frame_memory = len(frames) <= FRAME_MEMORY_LIMIT
-            if not use_frame_memory and played:
-                raise RuntimeError(f"{len(frames)} DMD patterns needed; frame memory holds "
-                                   f"{FRAME_MEMORY_LIMIT} (sequences need frame memory)")
-            if use_frame_memory:
-                self.log.emit(f"Uploading {len(frames)} mask(s) to DMD frame memory")
-                dmd.upload_frames(frames)
-            else:
-                self.log.emit(f"{len(frames)} masks > {FRAME_MEMORY_LIMIT}: using DMD Live mode")
-            if events:
-                self.log.emit(f"Uploading {len(events)} sequence event(s), overlap mode "
-                              f"{'on' if self.overlap else 'off'}")
-                dmd.upload_sequence([SequenceEvent(f, exposure_s=e / 1000, gap_s=g / 1000)
-                                     for f, e, g in events], overlap=self.overlap)
-            if use_frame_memory and needed:
-                dmd.prepare_frames(self.t.pulse_ms / 1000.0)
+            masks = {r: mask_of(members[r])[1] for r in needed}   # for the metadata
+            # a single pulse is a one-track sequence; every condition then plays as one
+            # DMD sequence: stimulus, then the ITI dark, looped once per trial
+            for i in todo:
+                c = self.conds[i]
+                if not c.seq and c.stim_key() not in played:
+                    sq = Sequence(f"pulse {c.roi}")
+                    sq.add_pulse(sq.add_track(c.roi).id, 0.0, self.t.pulse_ms)
+                    played[c.stim_key()] = sq
+            try:
+                frames, events, seq_ranges, _ = compile_sequences(
+                    list(played.items()), seq_mask, FRAME_MEMORY_LIMIT, self.overlap,
+                    tail_ms=self.t.iti_s * 1000)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from None
+            self.log.emit(f"Uploading {len(frames)} mask(s) to DMD frame memory")
+            dmd.upload_frames(frames)
+            self.log.emit(f"Uploading {len(events)} sequence event(s), overlap mode "
+                          f"{'on' if self.overlap else 'off'}")
+            dmd.upload_sequence([SequenceEvent(f, exposure_s=e / 1000, gap_s=g / 1000)
+                                 for f, e, g in events], overlap=self.overlap)
             led.all_off()
-            if hw:
-                self.log.emit("Trials are timed by the DMD: one sequence per condition "
-                              f"({self.t.iti_s:g} s dark after each stimulus); the LED "
-                              "stays on for each condition")
+            self.log.emit("Trials are timed by the DMD: one sequence per condition "
+                          f"({self.t.iti_s:g} s dark after each stimulus); the LED stays "
+                          "on for each condition")
             self.rec.set_logger(self.log.emit)
             self.rec.start_run(run_id, [self.conds[i] for i in todo], {
                 "stim_log": str(log_path),
                 "timing": self._timing_info(),
                 "dmd": {"width": dmd.width, "height": dmd.height,
-                        "frame_memory": use_frame_memory, "overlap_mode": self.overlap,
+                        "frame_memory": True, "overlap_mode": self.overlap,
                         "patterns": len(frames), "sequence_events": len(events)},
                 "camera_to_dmd": (None if self.transform is None
                                   else [list(map(float, r)) for r in self.transform]),
@@ -351,8 +319,6 @@ class ExperimentRunner(QObject):
                         info["sequence"] = sq.resolved()
                         info["sweep"] = dict(c.sweep)
                         info["dmd_overlap_mode"] = self.overlap
-                    elif played and use_frame_memory and not hw:
-                        dmd.prepare_frames(self.t.pulse_ms / 1000.0)   # after a sequence
                     # the recording starts (and is confirmed running) before any light
                     self.rec.start_condition(i, c, info)
                     w.writerow([datetime.now().isoformat(), time.time(), "record_start",
@@ -364,43 +330,14 @@ class ExperimentRunner(QObject):
 
                     led.set_intensity(ch, c.power)
                     led.select(ch, True)
-                    if hw or not self.t.led_per_trial:
-                        led.set_on(ch, True)
+                    led.set_on(ch, True)
                     self._sleep(self.t.led_settle_s)
 
                     stim_s = (sq.duration_ms() if sq else self.t.pulse_ms) / 1000.0
                     period = stim_s + self.t.iti_s
-                    if hw:
-                        total_trials = self._run_dmd_timed(
-                            dmd, seq_ranges[c.stim_key()], i, c, period, info, w, fh,
-                            "sequence" if c.seq else "pulse", total_trials)
-                    for k in range(c.ntrials if not hw else 0):
-                        self._wait_if_paused()
-                        if self.t.led_per_trial:
-                            led.set_on(ch, True)
-                        # the schedule runs from the DMD command, after the LED command,
-                        # so a slow LED reply delays this trial and the next one alike
-                        t_trial = time.monotonic()
-                        ts = time.time()
-                        info["pulse_unix"].append(ts)
-                        if sq is not None:
-                            start, n = seq_ranges[c.stim_key()]
-                            dmd.run_sequence(start, n, 1, wait=True, overlap=self.overlap)
-                        elif use_frame_memory:
-                            dmd.fire_frame(frame_idx[c.roi])
-                        else:
-                            dmd.expose_live(masks[c.roi], self.t.pulse_ms / 1000.0)
-                        if self.t.led_per_trial:
-                            led.set_on(ch, False)
-                        w.writerow([datetime.now().isoformat(), ts,
-                                    "sequence" if sq else "pulse", i + 1, c.roi,
-                                    wl, c.power, k + 1])
-                        fh.flush()
-                        total_trials += 1
-                        self.trial_done.emit(i, k + 1, total_trials)
-                        if k < c.ntrials - 1:
-                            # schedule by trial start so command overhead doesn't add up
-                            self._sleep(t_trial + period - time.monotonic())
+                    total_trials = self._run_condition(
+                        dmd, seq_ranges[c.stim_key()], i, c, period, info, w, fh,
+                        "sequence" if c.seq else "pulse", total_trials)
 
                     led.set_on(ch, False)
                     info["condition_end_unix"] = time.time()
@@ -427,7 +364,7 @@ class ExperimentRunner(QObject):
                     pass
 
 
-    def _run_dmd_timed(self, dmd, rng, i, c, period, info, w, fh, kind, total_trials):
+    def _run_condition(self, dmd, rng, i, c, period, info, w, fh, kind, total_trials):
         """Play a condition's trials as one looped DMD sequence. The trial times are the
         sequence start + k * period (the DMD keeps that schedule); they are logged as
         each trial begins."""
@@ -457,8 +394,7 @@ class ExperimentRunner(QObject):
         t = self.t
         return {"pulse_ms": t.pulse_ms, "iti_s": t.iti_s,
                 "inter_condition_s": t.inter_condition_s, "led_settle_s": t.led_settle_s,
-                "led_per_trial": t.led_per_trial and not t.dmd_timed,
-                "dmd_timed": t.dmd_timed}
+                "dmd_timed": True}
 
     @staticmethod
     def _condition_info(run_id, i, ch, rois, mask):

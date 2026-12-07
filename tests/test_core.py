@@ -122,8 +122,7 @@ def test_generation_and_estimate():
         [("r1", 365, 10), ("r1", 470, 1), ("r1", 470, 5)]
     assert len(generate_conditions(["r1", "r2"], {470: [5, 1]}, 3, "random", seed=1)) == 4
     assert parse_power_list("5:5:20") == [5, 10, 15, 20]
-    t = TimingParams(pulse_ms=10, iti_s=1, inter_condition_s=2, led_settle_s=0,
-                     led_per_trial=False)
+    t = TimingParams(pulse_ms=10, iti_s=1, inter_condition_s=2, led_settle_s=0)
     est = estimate_runtime([Condition("r", 470, 1, 10)], t)
     assert 12.0 < est < 12.5
 

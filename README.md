@@ -49,7 +49,7 @@ Tests: `pytest tests`.
   LED status polling pauses during a run.
 - **Serial replies return as soon as the reply line arrives.** On the emulators, an LED command
   takes about 8 ms and a stage position read about 9 ms.
-- **Trials are timed by the DMD** (*Time trials on the DMD*, on by default). Each condition
+- **Trials are timed by the DMD.** Each condition
   is one DMD sequence: the stimulus (a pulse, or a sequence from the Sequences tab), then
   the inter-trial interval as dark (the all-off frame), looped once per trial with
   `SequenceLoopCount`. The PC starts it with one command, so no PC delay can move a trial.
@@ -61,10 +61,6 @@ Tests: `pytest tests`.
     (`FrameCycleCount`).
   * Every trial is followed by its interval, the last one too, and Pause takes effect
     between conditions.
-- **With DMD timing off**, the PC starts each trial: start-to-start scheduling
-  (period = pulse + ITI) from the moment the DMD is told to expose, so command overhead
-  doesn't accumulate. Each trial needs 2 SDK calls (`fire_frame`). Expect a few ms of
-  jitter, and a slow LED or USB reply can delay a trial.
 - **STOP, DMD Abort and the emergency stop bypass the queues**, so they act immediately.
 
 ## Screen size and display scaling
@@ -154,7 +150,7 @@ divider to resize the column. Window and column sizes are remembered between ses
 5. **RUN** needs the LED and DMD connected. It asks for confirmation if either one is simulated.
    * Finished conditions turn grey and the running one is highlighted.
    * The progress bar shows elapsed time and an ETA.
-   * Pause takes effect between trials. Abort and the emergency stop switch off the LEDs and
+   * Pause takes effect between conditions. Abort and the emergency stop switch off the LEDs and
      blank the DMD.
    * Already-finished conditions are skipped, so an aborted run can be resumed.
 
@@ -338,8 +334,8 @@ and optionally a constraint to **sweep** with its values (`0,5,10,20` or `0:5:50
   and the run-time estimate follows them.
 * The recording metadata stores the resolved sequence: every pulse's on/off times relative
   to the sequence start, and the constraint values.
-* Sequence and ROI-set conditions can be mixed in one list. All their patterns must fit in
-  frame memory together (139).
+* Sequence and ROI-set conditions can be mixed in one list. All the run's patterns (the
+  all-off frame included) must fit in frame memory together (139).
 
 Sequences are saved in the settings file. *Export…*/*Import…* write and read one as JSON.
 

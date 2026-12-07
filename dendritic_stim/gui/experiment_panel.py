@@ -349,30 +349,12 @@ class ExperimentPanel(QWidget):
         self.t_iti = dspin(s.iti_s, 0, 3600, 2, 0.5, "s")
         self.t_inter = dspin(s.inter_condition_s, 0, 3600, 2, 1, "s")
         self.t_settle = dspin(s.led_settle_s, 0, 60, 2, 0.1, "s")
-        self.t_gate = QCheckBox("Switch LED on/off around every pulse")
-        self.t_gate.setChecked(True)
-        self.t_gate.setToolTip("Off: LED stays on for the whole condition and only the DMD "
-                               "gates light (faster, but stray light from 'off' mirrors).")
         f.addRow("DMD pulse width", self.t_pulse)
         f.addRow("Inter-trial interval", self.t_iti)
         f.addRow("Pause between conditions", self.t_inter)
         f.addRow("LED settle time", self.t_settle)
-        self.t_dmd = QCheckBox("Time trials on the DMD (one sequence per condition)")
-        self.t_dmd.setChecked(s.dmd_timed)
-        self.t_dmd.setToolTip(
-            "On: each condition is uploaded as one DMD sequence (stimulus, then the "
-            "inter-trial interval dark, looped once per trial), so the DMD's clock times "
-            "every trial.\nThe LED is switched on once for the condition: no light reaches "
-            "the sample while the DMD isn't exposing.\nOff: the PC starts each trial "
-            "(a few ms of jitter, and a slow command can delay a trial).")
-        f.addRow(self.t_dmd)
-        f.addRow(self.t_gate)
-        self.t_dmd.toggled.connect(lambda on: self.t_gate.setEnabled(not on))
-        self.t_gate.setEnabled(not s.dmd_timed)
-        self.t_dmd.toggled.connect(self._timing_changed)
         for w in (self.t_pulse, self.t_iti, self.t_inter, self.t_settle):
             w.valueChanged.connect(self._timing_changed)
-        self.t_gate.toggled.connect(self._timing_changed)
         lv.addWidget(g)
         self.timing_box = g
         lv.addStretch()
@@ -445,14 +427,12 @@ class ExperimentPanel(QWidget):
     # ---------- planning ----------
     def timing(self) -> TimingParams:
         return TimingParams(self.t_pulse.value(), self.t_iti.value(), self.t_inter.value(),
-                            self.t_settle.value(), self.t_gate.isChecked(),
-                            self.recording.overhead_s, self.t_dmd.isChecked())
+                            self.t_settle.value(), self.recording.overhead_s)
 
     def _timing_changed(self):
         s = self.s
         s.pulse_ms, s.iti_s = self.t_pulse.value(), self.t_iti.value()
         s.inter_condition_s, s.led_settle_s = self.t_inter.value(), self.t_settle.value()
-        s.dmd_timed = self.t_dmd.isChecked()
         s.save()
         self.model.refresh_all()
         self._update_estimate()
