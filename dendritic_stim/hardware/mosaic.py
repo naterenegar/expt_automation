@@ -45,6 +45,30 @@ class SequenceEvent:
     gap_s: float = 0.0
 
 
+def _sequence_frame(frames, events, t0, loops, now):
+    """The frame a running sequence shows at `now` (for the preview), or None when dark
+    or finished. Events are SequenceEvent; frame_count frames per cycle, each for
+    exposure_s then gap_s (gap ignored in overlap mode, already 0 then)."""
+    if not events:
+        return None, True
+    period = sum(e.cycle_count * e.frame_count * (e.exposure_s + e.gap_s) for e in events)
+    t = now - t0
+    if period <= 0 or t < 0 or t >= period * loops:
+        return None, t >= period * loops
+    t %= period
+    for e in events:
+        for _ in range(e.cycle_count):
+            for k in range(e.frame_count):
+                if t < e.exposure_s:
+                    i = e.frame_index + k
+                    return (frames[i] if 0 <= i < len(frames) else None), False
+                t -= e.exposure_s
+                if t < e.gap_s:
+                    return None, False
+                t -= e.gap_s
+    return None, False
+
+
 # Folders where an SDK3 atcore.dll (with its device libraries next to it) is usually found.
 ATCORE_SEARCH_DIRS = [
     r"C:\Program Files\Andor Mosaic 3 SDK\sdk",
@@ -267,6 +291,8 @@ class MosaicDMD:
         L.AT_GetString.argtypes = [H, W, ctypes.c_wchar_p, ctypes.c_int]
         L.AT_QueueBuffer.argtypes = [H, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int]
         L.AT_Flush.argtypes = [H]
+        if hasattr(L, "AT_GetFloatMin"):
+            L.AT_GetFloatMin.argtypes = [H, W, ctypes.POINTER(ctypes.c_double)]
 
     def _call(self, fn: str, *args) -> None:
         with self.lock:
@@ -286,6 +312,21 @@ class MosaicDMD:
 
     def set_float(self, feat, val):
         self._call("AT_SetFloat", self.handle, feat, float(val))
+
+    def min_sequence_exposure_ms(self) -> float | None:
+        """Shortest SequenceExposureTime the device accepts (ms), or None if unknown."""
+        if hasattr(self, "_min_seq_ms"):          # asked once, then cached
+            return self._min_seq_ms
+        try:
+            v = ctypes.c_double()
+            self._call("AT_GetFloatMin", self.handle, "SequenceExposureTime", ctypes.byref(v))
+            self._min_seq_ms = v.value * 1000 if v.value > 0 else None
+        except (DeviceError, AttributeError):
+            self._min_seq_ms = None
+        return self._min_seq_ms
+
+    def set_bool(self, feat, val: bool):
+        self._call("AT_SetBool", self.handle, feat, int(bool(val)))
 
     def get_bool(self, feat):
         v = ctypes.c_int()
@@ -318,13 +359,19 @@ class MosaicDMD:
 
     def displayed(self) -> np.ndarray | None:
         """The mask on the mirrors now, from software bookkeeping (no SDK call)."""
+        play = getattr(self, "_play", None)
+        if play is not None:
+            mask, done = _sequence_frame(self.frames, *play, time.monotonic())
+            if done:
+                self._play = None
+            return mask
         return self.current if time.monotonic() < self._until else None
 
     def _showing(self, mask, seconds):
         self.current, self._until = mask, time.monotonic() + seconds
 
     def abort(self):
-        self.current, self._until = None, 0.0
+        self.current, self._until, self._play = None, 0.0, None
         try:
             self.command("Abort")
         except DeviceError:
@@ -413,22 +460,29 @@ class MosaicDMD:
             self.set_float("SequenceGapTime", ev.gap_s)
             self.command("UploadSequenceEvent")
 
+    def set_overlap(self, on: bool) -> None:
+        """OverlapMode: no mirrors-off time between sequence frames (gaps ignored)."""
+        self.set_bool("OverlapMode", on)
+        self.overlap = bool(on)
+
     def run_sequence(self, start: int, length: int, loops: int = 1,
-                     continuous: bool = False, wait: bool = False):
+                     continuous: bool = False, wait: bool = False,
+                     overlap: bool | None = None):
         self.abort()
         self.set_enum("OperationMode", "ContinuousFrameSequence" if continuous else "FrameSequence")
         self.set_enum("TriggerMode", "InternalExpose")
+        if overlap is not None:
+            self.set_overlap(overlap)
         self.set_int("SequenceStartIndex", start)
         self.set_int("SequenceLoopLength", length)
         self.set_int("SequenceLoopCount", loops)
         self.command("Expose")
         evs = self.events[start:start + length]
-        if evs and evs[0].frame_index < len(self.frames):   # preview: first frame only
-            dur = sum(e.cycle_count * e.frame_count * (e.exposure_s + e.gap_s) for e in evs)
-            self._showing(self.frames[evs[0].frame_index],
-                          float("inf") if continuous else dur * loops)
+        dur = sum(e.cycle_count * e.frame_count * (e.exposure_s + e.gap_s) for e in evs)
+        self._play = (evs, time.monotonic(), float("inf") if continuous else loops)
         if wait and not continuous:
-            self.wait_done(timeout=3600)
+            self.wait_done(timeout=dur * loops + 10, expected_s=dur * loops)
+            self._play = None
 
 
 class SimMosaicDMD:
@@ -441,6 +495,8 @@ class SimMosaicDMD:
         self.frames_loaded = 0
         self.current: np.ndarray | None = None
         self._until = 0.0
+        self._play = None
+        self.overlap = False
 
     def close(self):
         pass
@@ -448,12 +504,23 @@ class SimMosaicDMD:
     def abort(self):
         self._until = 0.0
         self.current = None
+        self._play = None
 
     def is_exposing(self):
         return time.monotonic() < self._until
 
     def displayed(self):
+        if self._play is not None:
+            mask, done = _sequence_frame(self.frames, *self._play, time.monotonic())
+            if not done:
+                return mask
         return self.current if self.is_exposing() else None
+
+    def set_overlap(self, on):
+        self.overlap = bool(on)
+
+    def min_sequence_exposure_ms(self):
+        return None
 
     def wait_done(self, timeout=60.0, expected_s=0.0):
         while self.is_exposing():
@@ -502,11 +569,18 @@ class SimMosaicDMD:
     def upload_sequence(self, events):
         self.events = list(events)
 
-    def run_sequence(self, start, length, loops=1, continuous=False, wait=False):
+    def run_sequence(self, start, length, loops=1, continuous=False, wait=False,
+                     overlap=None):
+        if overlap is not None:
+            self.set_overlap(overlap)
         evs = self.events[start:start + length]
-        if evs:
-            self.current = self.frames[evs[0].frame_index]
+        for e in evs:
+            if not 0 <= e.frame_index < len(self.frames):
+                raise DeviceError(f"FrameIndex {e.frame_index} not loaded")
         dur = sum(e.cycle_count * e.frame_count * (e.exposure_s + e.gap_s) for e in evs) * loops
+        self.current = None
+        self._play = (evs, time.monotonic(), float("inf") if continuous else loops)
         self._until = time.monotonic() + (1e9 if continuous else dur)
         if wait and not continuous:
             self.wait_done()
+            self._play = None

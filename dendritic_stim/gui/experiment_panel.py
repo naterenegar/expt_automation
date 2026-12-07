@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import time
+from dataclasses import replace
 
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
 from PyQt5.QtGui import QBrush, QColor, QFont
@@ -52,7 +53,7 @@ class ConditionModel(QAbstractTableModel):
             if col == 0:
                 return idx.row() + 1
             if col == 1:
-                return c.roi
+                return c.label() if (c.seq and role == Qt.DisplayRole) else c.roi
             if col == 2:
                 return c.wavelength if role == Qt.EditRole else f"{c.wavelength} nm"
             if col == 3:
@@ -65,6 +66,9 @@ class ConditionModel(QAbstractTableModel):
                 return "running…" if idx.row() == self.current else ("done" if c.done else "")
         if role == Qt.ForegroundRole and c.done:
             return QBrush(QColor("#999"))
+        if role == Qt.ToolTipRole and col == 1 and c.seq:
+            return f"Sequence {c.seq}, ROIs {c.roi}" + (f", {c.span_ms:g} ms" if c.span_ms
+                                                        else "")
         if role == Qt.ToolTipRole and col == 1:
             try:
                 n = parse_roi_set(c.roi, self.roi_names_fn())
@@ -89,7 +93,9 @@ class ConditionModel(QAbstractTableModel):
 
     def flags(self, idx):
         f = Qt.ItemIsEnabled | Qt.ItemIsSelectable
-        if not self.locked and idx.column() in (1, 2, 3, 4):
+        seq = self.conds[idx.row()].seq if idx.row() < len(self.conds) else ""
+        if not self.locked and idx.column() in (2, 3, 4) or (
+                not self.locked and idx.column() == 1 and not seq):
             f |= Qt.ItemIsEditable
         return f
 
@@ -275,8 +281,38 @@ class ExperimentPanel(QWidget):
             "by commas: 3-5,7-9 = ROIs 3, 4, 5, 7, 8, 9.\n"
             "Empty: every checked ROI on its own.")
         self.gen_groups.textChanged.connect(self.rois_updated)
-        grid.addWidget(QLabel("ROI sets"), r, 0, 1, 2)
+        self.gen_mode = QComboBox()
+        self.gen_mode.addItems(["ROI sets (one DMD pulse per trial)",
+                                "Sequence (Sequences tab, played once per trial)"])
+        self.gen_mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
+        self.gen_mode.setMinimumContentsLength(14)
+        self.gen_mode.currentIndexChanged.connect(self._mode_changed)
+        grid.addWidget(QLabel("Stimulus"), r, 0, 1, 2)
+        grid.addWidget(self.gen_mode, r, 2)
+        r += 1
+        self.groups_lbl = QLabel("ROI sets")
+        grid.addWidget(self.groups_lbl, r, 0, 1, 2)
         grid.addWidget(self.gen_groups, r, 2)
+        r += 1
+        self.seq_row = QWidget()
+        sh = QGridLayout(self.seq_row)
+        sh.setContentsMargins(0, 0, 0, 0)
+        self.gen_seq = QComboBox()
+        self.gen_seq.currentTextChanged.connect(self._fill_sweep)
+        self.gen_sweep = QComboBox()
+        self.gen_sweep.setToolTip("Constraint to sweep (Sequences tab), or none")
+        self.gen_sweep_vals = QLineEdit()
+        self.gen_sweep_vals.setPlaceholderText("values in ms, e.g. 0,5,10,20 or 0:5:50")
+        self.gen_sweep_vals.textChanged.connect(self.rois_updated)
+        self.gen_sweep.currentIndexChanged.connect(self.rois_updated)
+        sh.addWidget(QLabel("Sequence"), 0, 0)
+        sh.addWidget(self.gen_seq, 0, 1)
+        sh.addWidget(QLabel("Sweep"), 1, 0)
+        sh.addWidget(self.gen_sweep, 1, 1)
+        sh.addWidget(self.gen_sweep_vals, 2, 0, 1, 2)
+        sh.setColumnStretch(1, 1)
+        grid.addWidget(self.seq_row, r, 0, 1, 3)
+        self.seq_row.setVisible(False)
         r += 1
         grid.addWidget(QLabel("Trials"), r, 0, 1, 2)
         grid.addWidget(self.gen_trials, r, 2)
@@ -395,6 +431,85 @@ class ExperimentPanel(QWidget):
         self.model.refresh_all()
         self._update_estimate()
 
+    # ---------- sequences ----------
+    def set_sequences(self, provider):
+        """provider: the SequencePanel (.sequences, .overlap, .min_dt(), sequences_changed)"""
+        self.seq_provider = provider
+        provider.sequences_changed.connect(self._sequences_changed)
+        self._sequences_changed()
+        self._mode_changed()
+
+    def _sequences_changed(self):
+        p = getattr(self, "seq_provider", None)
+        if p is None:
+            return
+        cur = self.gen_seq.currentText()
+        self.gen_seq.blockSignals(True)
+        self.gen_seq.clear()
+        self.gen_seq.addItems(list(p.sequences))
+        if cur in p.sequences:
+            self.gen_seq.setCurrentText(cur)
+        self.gen_seq.blockSignals(False)
+        self._fill_sweep()
+        for c in self.model.conds:                  # run-time estimates follow edits
+            if c.seq in p.sequences:
+                try:
+                    c.span_ms = p.sequences[c.seq].with_values(c.sweep).duration_ms()
+                except ValueError:
+                    pass
+        self.model.refresh_all()
+        self._update_estimate()
+
+    def _fill_sweep(self, *_):
+        p = getattr(self, "seq_provider", None)
+        cur = self.gen_sweep.currentData()
+        self.gen_sweep.blockSignals(True)
+        self.gen_sweep.clear()
+        self.gen_sweep.addItem("(none: the sequence as drawn)", "")
+        sq = p.sequences.get(self.gen_seq.currentText()) if p else None
+        for c in (sq.constraints if sq else []):
+            self.gen_sweep.addItem(f"{c.name}  ({sq.edge_label(c.dst)}, now {c.value:g} ms)",
+                                   c.name)
+        i = self.gen_sweep.findData(cur)
+        self.gen_sweep.setCurrentIndex(max(i, 0))
+        self.gen_sweep.blockSignals(False)
+        self.rois_updated()
+
+    def _mode_changed(self, *_):
+        seq = self.gen_mode.currentIndex() == 1
+        self.seq_row.setVisible(seq)
+        self.gen_groups.setVisible(not seq)
+        self.groups_lbl.setVisible(not seq)
+        self.rois_updated()
+
+    def sequence_stimuli(self) -> list[Condition]:
+        """Templates for sequence conditions: one per sweep value. Raises ValueError."""
+        p = getattr(self, "seq_provider", None)
+        name = self.gen_seq.currentText()
+        if p is None or name not in p.sequences:
+            raise ValueError("Make a sequence in the Sequences tab first")
+        sq = p.sequences[name]
+        names = list(self.roi_provider.rois)
+        union = sq.roi_union(lambda spec: parse_roi_set(spec, names))
+        if not union:
+            raise ValueError(f"Sequence {name} has no pulses")
+        cname = self.gen_sweep.currentData()
+        values = [None]
+        if cname:
+            values = parse_power_list(self.gen_sweep_vals.text())
+            if not values:
+                raise ValueError(f"Enter the values to sweep {cname} over")
+        out = []
+        for v in values:
+            sweep = {} if v is None else {cname: v}
+            resolved = sq.with_values(sweep)
+            problem = resolved.check(p.min_dt())
+            if problem:
+                raise ValueError(problem + (f" with {cname} = {v:g} ms" if sweep else ""))
+            out.append(Condition(format_roi_set(union), 0, 0, 0, seq=name, sweep=sweep,
+                                 span_ms=resolved.duration_ms()))
+        return out
+
     def roi_sets(self) -> list[str]:
         """The ROI field of generated conditions: the typed sets (canonical), or every
         checked ROI on its own. Raises ValueError for a bad set."""
@@ -412,7 +527,19 @@ class ExperimentPanel(QWidget):
         return out
 
     def rois_updated(self):
-        if not hasattr(self, "gen_groups"):
+        if not hasattr(self, "gen_mode"):
+            return
+        if self.gen_mode.currentIndex() == 1:
+            try:
+                st = self.sequence_stimuli()
+                self.gen_roi_lbl.setStyleSheet("")
+                self.gen_roi_lbl.setText(f"{len(st)} stimulus/stimuli: "
+                                         + "; ".join(c.label() for c in st[:6])
+                                         + ("…" if len(st) > 6 else ""))
+            except ValueError as exc:
+                self.gen_roi_lbl.setStyleSheet("color:#c0392b")
+                self.gen_roi_lbl.setText(str(exc))
+            self.model.refresh_all()
             return
         if not self.gen_groups.text().strip():
             n = len(self.roi_provider.checked_names())
@@ -447,7 +574,8 @@ class ExperimentPanel(QWidget):
 
     def generate(self, replace=True):
         try:
-            rois = self.roi_sets()
+            rois = (self.sequence_stimuli() if self.gen_mode.currentIndex() == 1
+                    else self.roi_sets())
         except ValueError as exc:
             QMessageBox.warning(self, "Generate", str(exc))
             return
@@ -494,7 +622,7 @@ class ExperimentPanel(QWidget):
         conds = list(self.model.conds)
         for r in reversed(rows):
             c = conds[r]
-            conds.insert(r + 1, Condition(c.roi, c.wavelength, c.power, c.ntrials))
+            conds.insert(r + 1, replace(c, done=False, sweep=dict(c.sweep)))
         self.model.set_conditions(conds)
 
     def del_rows(self):
@@ -569,8 +697,20 @@ class ExperimentPanel(QWidget):
                 used += [n for n in parse_roi_set(spec, names) if n not in used]
             except ValueError as exc:
                 bad.append(f"{spec}: {exc}")
+        sp = getattr(self, "seq_provider", None)
+        for key in dict.fromkeys(c.stim_key() for c in todo if c.seq):
+            c = next(x for x in todo if x.seq and x.stim_key() == key)
+            if sp is None or c.seq not in sp.sequences:
+                bad.append(f"{c.seq}: no such sequence (Sequences tab)")
+                continue
+            try:
+                problem = sp.sequences[c.seq].with_values(c.sweep).check(sp.min_dt())
+            except ValueError as exc:
+                problem = str(exc)
+            if problem:
+                bad.append(f"{c.label()}: {problem}")
         if bad:
-            QMessageBox.critical(self, "Run", "Conditions use ROIs that are not loaded:\n"
+            QMessageBox.critical(self, "Run", "These conditions can't run:\n"
                                  + "\n".join(bad))
             return
         sim = [LABELS[n] for n in ("led", "dmd") if self.mgr.worker(n).simulated]
@@ -608,8 +748,12 @@ class ExperimentPanel(QWidget):
         self.progress.setValue(0)
         self._t_start = time.monotonic()
         self._est_total = estimate_runtime(todo, self.timing())
-        self.runner = ExperimentRunner(led, dmd, self.model.conds, dict(self.roi_provider.rois),
-                                       self.timing(), self.recording, transform)
+        sp = getattr(self, "seq_provider", None)
+        self.runner = ExperimentRunner(
+            led, dmd, self.model.conds, dict(self.roi_provider.rois), self.timing(),
+            self.recording, transform,
+            sequences={n: q.copy() for n, q in (sp.sequences if sp else {}).items()},
+            overlap=sp.overlap if sp else True, min_dt_ms=sp.min_dt() if sp else 0.1)
         self.runner.log.connect(self.log)
         self.runner.condition_started.connect(self._cond_started)
         self.runner.condition_finished.connect(self._cond_finished)

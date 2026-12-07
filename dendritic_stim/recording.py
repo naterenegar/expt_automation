@@ -25,7 +25,7 @@ from pathlib import Path
 
 LOG_DIR = Path.home() / ".dendritic_stim" / "logs"
 FILENAME_FIELDS = ("run_id", "date", "time", "index", "roi", "nm", "power", "trials",
-                   "pulse", "pulse_ms", "channel", "rep")
+                   "pulse", "pulse_ms", "channel", "rep", "seq")
 META_FORMAT = "dendritic_stim recordings v1"
 
 
@@ -75,7 +75,18 @@ def filename_fields(run_id, index, cond, channel="", now=None, pulse_ms=0.0,
             "index": index, "roi": _safe(cond.roi), "nm": cond.wavelength,
             "power": _num(cond.power), "trials": cond.ntrials,
             "pulse": f"{_num(pulse_ms)}ms", "pulse_ms": _num(pulse_ms),
-            "channel": channel, "rep": rep}
+            "channel": channel, "rep": rep, "seq": seq_field(cond)}
+
+
+def seq_field(cond) -> str:
+    """'_seq-NAME_dt10ms' for a sequence condition, '' otherwise (so a template can put
+    {seq} right after another field)."""
+    name = getattr(cond, "seq", "")
+    if not name:
+        return ""
+    from .sequence import sweep_label
+    sw = sweep_label(getattr(cond, "sweep", {}) or {})
+    return f"_seq-{_safe(name)}" + (f"_{sw}" if sw else "")
 
 
 def repetition_suffix(template: str, rep: int, reps: int) -> str:
@@ -220,9 +231,12 @@ class SshRecording(RecordingControl):
         info = info or {}
         tpl = self.s.ephys_filename
         rep, reps = info.get("repetition", 1), info.get("repetitions", 1)
+        # sequence conditions: {pulse} is the sequence length
+        pulse_ms = (info["sequence"]["duration_ms"] if info.get("sequence")
+                    else info.get("timing", {}).get("pulse_ms", 0))
         name = make_filename(tpl, filename_fields(
             self.doc["run_id"], index + 1, condition, info.get("led_channel", ""),
-            pulse_ms=info.get("timing", {}).get("pulse_ms", 0), rep=rep))
+            pulse_ms=pulse_ms, rep=rep))
         name += repetition_suffix(tpl, rep, reps)
         base, k = name, 2
         while name in self.doc["recordings"]:     # the template doesn't tell them apart

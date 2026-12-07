@@ -9,6 +9,7 @@ from .calibration_panel import CalibrationPanel
 from .dmd_panel import DmdPanel
 from .experiment_panel import ExperimentPanel
 from .hardware_panel import HardwarePanel
+from .sequence_panel import SequencePanel
 from ..recording import SshRecording
 from .stage_panel import StagePanel
 from .status_panel import StatusPanel
@@ -46,6 +47,8 @@ class MainWindow(QMainWindow):
         self._stage_pos = None
         self.recording = SshRecording(settings, self.mgr, self._run_context)
         self.exp_panel = ExperimentPanel(settings, self.mgr, self.dmd_panel, self.recording)
+        self.seq_panel = SequencePanel(settings, self.mgr, self.dmd_panel)
+        self.exp_panel.set_sequences(self.seq_panel)
         self.cal_panel = CalibrationPanel(settings, self.mgr)
         self.cal_panel.calibration_saved.connect(self.dmd_panel.calibration_changed)
         self.stage_panel = StagePanel(settings, self.mgr)
@@ -54,6 +57,7 @@ class MainWindow(QMainWindow):
         self.stage_panel.z_scale_changed.connect(self.hw_panel.um_z.setValue)
         self.pages = {}
         for panel, title in ((self.exp_panel, "Experiment"), (self.dmd_panel, "ROIs && DMD"),
+                             (self.seq_panel, "Sequences"),
                              (self.cal_panel, "DMD calibration"),
                              (self.stage_panel, "Stage && Z-stack"),
                              (self.hw_panel, "Hardware")):
@@ -61,6 +65,7 @@ class MainWindow(QMainWindow):
         wrap_long_labels(self)
 
         self.dmd_panel.rois_changed.connect(self.exp_panel.rois_updated)
+        self.dmd_panel.rois_changed.connect(self.seq_panel.rois_updated)
         self.exp_panel.run_state_changed.connect(self._running)
         self.mgr.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.mgr.state_changed.connect(self._device_message)
@@ -82,6 +87,7 @@ class MainWindow(QMainWindow):
         self.exp_panel._update_estimate()
 
         self.exp_panel.rois_updated()
+        self.seq_panel.rois_updated()
         self.restore_layout()
         if autoconnect:   # after the window is shown; connecting happens on worker threads
             QTimer.singleShot(0, self._autoconnect)
@@ -175,6 +181,7 @@ class MainWindow(QMainWindow):
 
     def _running(self, running):
         self.dmd_panel.set_locked(running)
+        self.seq_panel.set_locked(running)
         self.cal_panel.set_locked(running)
         self.hw_panel.set_busy(running)
         self.status_panel.set_locked(running)

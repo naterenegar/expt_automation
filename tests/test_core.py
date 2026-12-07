@@ -188,7 +188,7 @@ def test_wavelength_helpers_and_condition_csv(tmp_path):
     conds = [Condition("3", 470, 2.5, 4), Condition("1", 365, 10, 2, done=True)]
     p = tmp_path / "c.csv"
     save_conditions(p, conds)
-    assert p.read_text().splitlines()[0] == "roi,wavelength_nm,power,ntrials,done"
+    assert p.read_text().splitlines()[0] == "roi,wavelength_nm,power,ntrials,done,sequence,sweep"
     assert load_conditions(p) == conds
 
 

@@ -8,7 +8,8 @@ from pathlib import Path
 CONFIG_PATH = Path.home() / ".dendritic_stim" / "settings.json"
 
 
-_OLD_EPHYS_FILENAME = "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{trials}x"
+_OLD_EPHYS_FILENAMES = ("{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{trials}x",
+                        "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}_{trials}x")
 
 
 @dataclass
@@ -37,6 +38,11 @@ class Settings:
     # be planned while the LED is off
     led_wavelengths: dict = field(default_factory=dict)
     gen_powers: dict = field(default_factory=lambda: {"470": "1, 3, 5, 10, 20, 40"})
+    # ROI sequences (Sequences tab): {name: Sequence.to_dict()}
+    sequences: dict = field(default_factory=dict)
+    seq_overlap: bool = True              # DMD OverlapMode: no mirrors-off time between frames
+    seq_min_dt_ms: float = 0.1            # shortest stretch between edges (≥ DMD minimum)
+    seq_pulse_ms: float = 10.0            # width of new pulses
     gen_roi_groups: str = ""              # "3-5,7-9; 12" (empty: each checked ROI alone)
 
     # --- Andor Mosaic 3 DMD ---
@@ -62,7 +68,7 @@ class Settings:
     ephys_command: str = "python3 ~/record.py {filename}"
     # recording file name per condition; fields: run_id date time index roi nm power
     # trials pulse_ms channel
-    ephys_filename: str = "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}_{trials}x"
+    ephys_filename: str = "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}{seq}_{trials}x"
     ephys_ready_pattern: str = ""         # regex in the script's output meaning "recording"
     ephys_ready_timeout_s: float = 30.0
     ephys_pre_s: float = 2.0              # recording before the first pulse
@@ -101,8 +107,8 @@ class Settings:
         if raw.get("stage_um_per_unit_z") == 1.0:
             # old default (1 µm / step) was wrong for the focus drive (50 steps / µm)
             s.stage_um_per_unit_z = d.stage_um_per_unit_z
-        if raw.get("ephys_filename") == _OLD_EPHYS_FILENAME:
-            s.ephys_filename = d.ephys_filename     # old default: now with the pulse length
+        if raw.get("ephys_filename") in _OLD_EPHYS_FILENAMES:
+            s.ephys_filename = d.ephys_filename     # an old default: upgrade it
         for attr in ("sim", "autoconnect"):   # fill in devices missing from old files
             merged = dict(getattr(d, attr))
             merged.update(getattr(s, attr) or {})

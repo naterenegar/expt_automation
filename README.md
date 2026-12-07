@@ -260,6 +260,68 @@ Coordinates are continuous pixel coordinates: pixel *i* covers [i, i+1). If iQ c
 coordinates from pixel centres instead, there is a constant half-pixel offset of at most 0.5
 camera px, which is well below one mirror at typical magnifications.
 
+## ROI sequences (Sequences tab)
+
+A sequence says when each ROI is exposed, drawn like a digital waveform viewer: one track
+per ROI (or ROI set), high while that ROI is lit. At every moment the DMD shows the OR of
+the tracks that are high.
+
+**Editing:**
+
+| Action | How |
+|---|---|
+| Add a track | type an ROI or ROI set (`3-5`) next to *ROI*, then **Add track** |
+| Add a pulse | hover over an empty track (a **+** and a ghost pulse appear) and click; double-click a dark stretch of a track for another pulse. *New pulse* sets the width. |
+| Move in time | drag a pulse (or a dark part of its track): the whole track moves |
+| Move several tracks | Shift/Ctrl+click tracks (or their names) to select them, then drag one |
+| Change timing | drag a pulse's rising or falling edge (the cursor shows ↔), or type start and width under *Selected pulse* |
+| Delete | select a pulse and press Delete, or use the right-click menu |
+| View | wheel zooms, Shift+wheel scrolls, right/middle-drag pans, **Fit** |
+| Undo | **Undo** or Ctrl+Z |
+
+Edges snap to nearby edges and to a grid that follows the zoom.
+
+**Minimum dT:** edges are either at the same time or at least *Min dT* apart. That is at
+least 0.1 ms, and at least the DMD's shortest sequence exposure, which is read from the SDK
+once the DMD is connected. Dragging respects it. Stretches that constraints or sweep values
+make shorter are shaded red, and the run refuses them.
+
+**Constraints** keep the timing between pulses fixed:
+* Right-click an edge, choose *Constrain … to another edge*, then click the reference edge
+  (Esc cancels).
+* The rule is *edge = reference + value*. It gets a default name (`c1`, `c2`, …) and starts
+  at the present distance, so nothing jumps.
+* Rename it or change its value in the *Constraints* table. A yellow dimension line shows
+  it, and a diamond marks the constrained edge.
+* Moving the reference moves the constrained edge with it. A constrained rising edge moves
+  its whole pulse; a constrained falling edge changes the width.
+* Moving the constrained edge itself changes the constraint's value.
+* Constraints can chain. A constraint that would make a loop is refused.
+
+**On the DMD:** each unique combination of ROIs that are on becomes one stored frame, and the
+sequence plays from the DMD's sequence memory with the DMD's own timing.
+* **Overlap mode** (on by default) sets the DMD's `OverlapMode`: there are no mirrors-off
+  periods between frames. Dark stretches are then shown as an all-off frame.
+* With overlap off, dark stretches become the DMD's gap time.
+* **Play on DMD** uploads the sequence and plays it once. It does not switch the LED; the
+  status column previews it frame by frame.
+
+**In an experiment:** on the Experiment tab, set *Stimulus* to *Sequence*, pick the sequence,
+and optionally a constraint to **sweep** with its values (`0,5,10,20` or `0:5:50` ms).
+* You get one stimulus per value, crossed with the wavelengths and powers as usual.
+* Each trial plays the sequence once (the LED is gated around it), and the ITI counts from
+  the trial start.
+* The condition table shows `seq1 (c1 = 10 ms)`. Its ROI column holds all the sequence's
+  ROIs, which is what `{roi}` gives in file names.
+* Conditions point to sequences by name. Edits made in the Sequences tab apply at run time,
+  and the run-time estimate follows them.
+* The recording metadata stores the resolved sequence: every pulse's on/off times relative
+  to the sequence start, and the constraint values.
+* Sequence and ROI-set conditions can be mixed in one list. All their patterns must fit in
+  frame memory together (139).
+
+Sequences are saved in the settings file. *Export…*/*Import…* write and read one as JSON.
+
 ## DMD connection
 
 atcore.dll loads the device libraries itself, at `AT_InitialiseLibrary`, using Windows'
@@ -305,11 +367,15 @@ recording is stopped.
   and exit. It runs in its own process group, and the stop signal goes to the whole group.
   It is escalated to SIGTERM, then SIGKILL, if the script hasn't exited after *Stop with … timeout*.
 * **File name:** a template filled per condition with
-  `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse} {pulse_ms} {channel} {rep}`.
+  `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse} {pulse_ms} {channel} {rep} {seq}`.
   * Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`.
   * `{roi}` is the condition's ROI set, e.g. `3-5,7-9` (commas are kept).
   * `{pulse}` is the DMD pulse length with its unit (`10ms`); `{pulse_ms}` is the number alone.
-  * The default is `{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}_{trials}x`.
+    For a sequence condition both give the sequence's length.
+  * `{seq}` is `_seq-NAME_c1-10ms` for a sequence condition (its name and swept constraint
+    values) and empty otherwise.
+  * The default is
+    `{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}{seq}_{trials}x`.
   * A preview shows an example.
   * **Repetitions:** if the same condition (ROI set, wavelength, power, trials) appears more
     than once in the list, its recordings get `_1`, `_2`, … at the end. The count runs over
@@ -344,6 +410,14 @@ rig is not connected, the run asks before going ahead without recordings. The ru
 estimate includes the before/after time plus about 2 s of SSH overhead per condition.
 
 ## ⚠ Check on the rig
+
+* **Sequences on the DMD.** These are untested on the hardware so far:
+  * `OverlapMode` is set before each sequence plays.
+  * Each event uses `FrameCount 1`, `SequenceExposureTime` = the segment length and
+    `SequenceGapTime` = 0 (or the dark stretch with overlap off).
+  * The minimum dT floor is read with `AT_GetFloatMin(SequenceExposureTime)`.
+
+  Use *Play on DMD* with a camera (or a photodiode) to check the timing of a short sequence.
 
 * **Capture region units.** Binning is read from `Binning = n`. The crop offset from
   `Capture Region = (X0=…, Y0=…)` is assumed to be in *unbinned* sensor pixels. It only

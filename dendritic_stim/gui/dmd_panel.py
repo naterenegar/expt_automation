@@ -332,7 +332,8 @@ class DmdPanel(QWidget):
         self.align.z_step.connect(lambda d: self.z_slider.setValue(self.z_slider.value() + d))
         self.align.tool_finished.connect(lambda: self._set_tool("select"))
         pv.addWidget(self.align, 1)
-        QShortcut(QKeySequence.Undo, self, activated=self.undo)
+        QShortcut(QKeySequence.Undo, self, activated=self.undo,
+                  context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence.Delete, self.list, activated=self.delete_selected)
         QShortcut(QKeySequence.Delete, self.align, activated=self.delete_selected)
 
