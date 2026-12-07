@@ -82,7 +82,22 @@ def make_filename(template: str, fields: dict) -> str:
         raise ValueError(f"Bad recording file name template {template!r}: {exc}. "
                          f"Fields: {', '.join('{' + f + '}' for f in FILENAME_FIELDS)}") \
             from None
-    return _safe(name)
+    return safe_path(name)
+
+
+def safe_path(path: str) -> str:
+    """Clean a recording path: '/' separates directories (kept), each part is cleaned on
+    its own. Empty, '.' and '..' parts are dropped; a leading '/' or '~/' is kept."""
+    path = str(path).replace("\\", "/").strip()
+    prefix = ""
+    if path.startswith("~/"):
+        prefix, path = "~/", path[2:]
+    elif path.startswith("/"):
+        prefix = "/"
+    parts = [_safe(c) for c in path.split("/") if c.strip() not in ("", ".", "..")]
+    if not parts:
+        raise ValueError(f"Empty recording file name: {path!r}")
+    return prefix + "/".join(parts)
 
 
 def check_template(template: str) -> str:

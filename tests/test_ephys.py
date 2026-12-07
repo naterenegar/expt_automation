@@ -64,7 +64,14 @@ def test_filename_template():
     f = filename_fields("run_x", 3, c, "A", pulse_ms=10)
     assert make_filename("c{index:03d}_roi-{roi}_{nm}nm_{power}pct", f) == \
         "c003_roi-12-a_470nm_2p5pct"
-    assert make_filename("a b/c;{trials}x", f) == "a-b-c-20x"
+    assert make_filename("a b/c;{trials}x", f) == "a-b/c-20x"
+    # directories come through; '..' and empty parts are dropped
+    assert make_filename("{date}/sub dir//c{index}", f).endswith("/sub-dir/c3")
+    assert make_filename("/data/../x/{roi}", f) == "/data/x/12-a"
+    assert make_filename("~/rec/{nm}", f) == "~/rec/470"
+    assert "/" not in make_filename("{roi}", filename_fields("r", 1, Condition("a/b", 1, 1, 1)))
+    from dendritic_stim.hardware.ephys import quote_path
+    assert quote_path("~/rec/a b") == "~/'rec/a b'" and quote_path("/d/x") == "/d/x"
     assert check_template(Settings().ephys_filename).startswith("20260101_120005_c003")
     with pytest.raises(ValueError):
         check_template("{nope}")
@@ -75,6 +82,11 @@ def test_ssh_rig_start_stop(rig_settings, tmp_path):
     from dendritic_stim.hardware.ephys import EphysRig
     rig = EphysRig(rig_settings)
     assert rig.description.startswith("ephys-pc")
+    (tmp_path / "day1").mkdir()
+    rec2 = rig.start("day1/sub")
+    assert rig.stop(rec2) == 0 and (tmp_path / "day1" / "sub.dat").exists()
+    rec3 = rig.start(f"{tmp_path}/new/deeper/abs")         # absolute: dirs are created
+    assert rig.stop(rec3) == 0 and (tmp_path / "new" / "deeper" / "abs.dat").exists()
     rec = rig.start("my file")
     assert rec.pgid and rec.running and rec.ready_unix
     time.sleep(0.2)

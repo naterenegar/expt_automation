@@ -26,6 +26,13 @@ from .serial_port import DeviceError
 PID_TAG = "__DSTIM_PGID__"
 
 
+def quote_path(path: str) -> str:
+    """Shell-quote a path but keep a leading ~/ unquoted, so the remote shell expands it."""
+    if path.startswith("~/"):
+        return "~/" + shlex.quote(path[2:])
+    return shlex.quote(path)
+
+
 def _no_window():
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
@@ -133,12 +140,20 @@ class EphysRig:
         tpl = self.s.ephys_command
         if "{filename}" not in tpl:
             raise DeviceError("The recording command has no {filename} placeholder")
-        return tpl.replace("{filename}", shlex.quote(filename))
+        return tpl.replace("{filename}", quote_path(filename))
 
     def start(self, filename: str) -> Recording:
         """Start the recording script; return once it is running (and, if a ready
         pattern is set, once it printed it)."""
         cmd = self.command_for(filename)
+        parent = filename.rsplit("/", 1)[0] if "/" in filename.strip("/") else ""
+        if parent and filename.startswith(("/", "~/")):
+            # absolute paths: make sure the directory exists (relative paths depend on
+            # where the command cd's to, so the script has to handle those)
+            r = self.run(f"mkdir -p -- {quote_path(parent)}", timeout=15)
+            if r.returncode != 0:
+                raise DeviceError(f"Could not create {parent} on {self.host}: "
+                                  f"{r.stderr.strip()[-300:]}")
         inner = f'echo {PID_TAG} $$; export PYTHONUNBUFFERED=1; exec sh -c "$0" 2>&1'
         remote = f"{self._setsid} sh -c {shlex.quote(inner)} {shlex.quote(cmd)}"
         try:
@@ -244,7 +259,7 @@ class SimEphysRig:
 
     def command_for(self, filename):
         tpl = self.s.ephys_command if self.s else "{filename}"
-        return tpl.replace("{filename}", shlex.quote(filename))
+        return tpl.replace("{filename}", quote_path(filename))
 
     def start(self, filename):
         rec = Recording.__new__(Recording)

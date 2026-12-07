@@ -300,6 +300,14 @@ recording is stopped.
 * **File name:** a template filled per condition with
   `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse_ms} {channel}`.
   Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`. A preview shows an example.
+  * Use `/` for directories, e.g. `{date}/{run_id}/c{index:03d}_roi-{roi}`.
+  * A relative path is relative to the script's working directory. Your script must create
+    those directories if they don't exist.
+  * A path starting with `/` or `~/` is absolute, and the program creates its directories
+    on the ephys PC first.
+  * Within each part, characters other than letters, digits and `. _ -` become `-`. Empty
+    and `..` parts are dropped.
+  * The metadata JSON uses the full path as the key.
 * **Metadata dir** (optional): a folder on the ephys PC that also gets a copy of the metadata file.
 * **Test recording (3 s):** starts, stops and shows the script's output.
 
