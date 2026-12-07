@@ -16,9 +16,9 @@ from PyQt5.QtCore import QObject, pyqtSignal
 
 from .config import Settings
 
-DEVICE_NAMES = ("stage", "led", "dmd", "cam")
+DEVICE_NAMES = ("stage", "led", "dmd", "cam", "ephys")
 LABELS = {"stage": "Prior stage", "led": "pE-800 LED", "dmd": "Mosaic DMD",
-          "cam": "Camera trigger (NI)"}
+          "cam": "Camera trigger (NI)", "ephys": "Ephys rig (SSH)"}
 
 
 def make_device(name: str, s: Settings, simulate: bool):
@@ -34,6 +34,9 @@ def make_device(name: str, s: Settings, simulate: bool):
     if name == "cam":
         from .hardware.daq import NICameraTrigger, SimCameraTrigger
         return SimCameraTrigger() if simulate else NICameraTrigger(s.camera_trigger_line)
+    if name == "ephys":
+        from .hardware.ephys import EphysRig, SimEphysRig
+        return SimEphysRig(s) if simulate else EphysRig(s)
     raise KeyError(name)
 
 

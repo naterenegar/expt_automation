@@ -35,6 +35,7 @@ class TimingParams:
     inter_condition_s: float = 5.0
     led_settle_s: float = 0.2
     led_per_trial: bool = True   # gate LED around each DMD pulse (less stray light)
+    extra_per_condition_s: float = 0.0   # e.g. ephys recording before/after + ssh overhead
 
 
 def generate_conditions(roi_names: list[str], powers: dict[int, list[float]], ntrials: int,
@@ -75,7 +76,7 @@ def condition_duration(c: Condition, t: TimingParams) -> float:
     overhead = DMD_TRIAL_OVERHEAD_S + (2 * LED_CMD_S if t.led_per_trial else 0)
     per_trial = t.pulse_ms / 1000 + max(t.iti_s, overhead)
     setup = 3 * LED_CMD_S + t.led_settle_s
-    return setup + c.ntrials * per_trial + t.inter_condition_s
+    return setup + c.ntrials * per_trial + t.inter_condition_s + t.extra_per_condition_s
 
 
 def estimate_runtime(conds: list[Condition], t: TimingParams, only_remaining=False) -> float:
@@ -183,7 +184,15 @@ class ExperimentRunner(QObject):
             if use_frame_memory:
                 dmd.prepare_frames(self.t.pulse_ms / 1000.0)
             led.all_off()
-            self.rec.start_run(run_id, [self.conds[i] for i in todo])
+            self.rec.set_logger(self.log.emit)
+            self.rec.start_run(run_id, [self.conds[i] for i in todo], {
+                "stim_log": str(log_path),
+                "timing": self._timing_info(),
+                "dmd": {"width": dmd.width, "height": dmd.height,
+                        "frame_memory": use_frame_memory},
+                "camera_to_dmd": (None if self.transform is None
+                                  else [list(map(float, r)) for r in self.transform]),
+            })
 
             total_trials = 0
             with open(log_path, "w", newline="") as fh:
@@ -201,7 +210,13 @@ class ExperimentRunner(QObject):
                     self.condition_started.emit(i)
                     self.log.emit(f"Condition {i + 1}: ROI {c.roi}, {wl} nm "
                                   f"{c.power:g}% x{c.ntrials}")
-                    self.rec.start_condition(i, c)
+                    info = self._condition_info(run_id, i, ch, self.rois[c.roi], masks[c.roi])
+                    # the recording starts (and is confirmed running) before any light
+                    self.rec.start_condition(i, c, info)
+                    w.writerow([datetime.now().isoformat(), time.time(), "record_start",
+                                i + 1, c.roi, wl, c.power, ""])
+                    self._sleep(self.rec.pre_s)
+                    info["condition_start_unix"] = time.time()
                     w.writerow([datetime.now().isoformat(), time.time(), "condition_start",
                                 i + 1, c.roi, wl, c.power, ""])
 
@@ -218,6 +233,7 @@ class ExperimentRunner(QObject):
                         if self.t.led_per_trial:
                             led.set_on(ch, True)
                         ts = time.time()
+                        info["pulse_unix"].append(ts)
                         if use_frame_memory:
                             dmd.fire_frame(frame_idx[c.roi])
                         else:
@@ -234,7 +250,12 @@ class ExperimentRunner(QObject):
                             self._sleep(t_trial + period - time.monotonic())
 
                     led.set_on(ch, False)
-                    self.rec.end_condition(i, c)
+                    info["condition_end_unix"] = time.time()
+                    self._sleep(self.rec.post_s)       # keep recording after the last pulse
+                    self.rec.end_condition(i, c, info)
+                    w.writerow([datetime.now().isoformat(), time.time(), "record_stop",
+                                i + 1, c.roi, wl, c.power, ""])
+                    fh.flush()
                     c.done = True
                     self.condition_finished.emit(i)
                     if i != todo[-1]:
@@ -251,6 +272,31 @@ class ExperimentRunner(QObject):
                     fn()
                 except Exception:
                     pass
+
+
+    def _timing_info(self):
+        t = self.t
+        return {"pulse_ms": t.pulse_ms, "iti_s": t.iti_s,
+                "inter_condition_s": t.inter_condition_s, "led_settle_s": t.led_settle_s,
+                "led_per_trial": t.led_per_trial}
+
+    @staticmethod
+    def _condition_info(run_id, i, ch, roi, mask):
+        ys, xs = mask.nonzero()
+        meta = {k: v for k, v in (roi.meta or {}).items()
+                if isinstance(v, (str, int, float, bool)) or v is None}
+        return {
+            "run_id": run_id,
+            "led_channel": ch,
+            "roi_source": roi.source,
+            "roi_meta": meta,
+            "roi_vertices_camera": [[round(float(x), 2), round(float(y), 2)]
+                                    for x, y in roi.vertices],
+            "mask_pixels": int(len(xs)),
+            "mask_centroid_dmd": ([round(float(xs.mean()), 1), round(float(ys.mean()), 1)]
+                                  if len(xs) else None),
+            "pulse_unix": [],
+        }
 
 
 class _Aborted(Exception):

@@ -19,7 +19,7 @@ from ..devices import DEVICE_NAMES
 from ..hardware.coolled import ChannelState
 from .common import Lamp
 
-SHORT = {"stage": "Stage", "led": "LED", "dmd": "DMD", "cam": "Camera trigger"}
+SHORT = {"stage": "Stage", "led": "LED", "dmd": "DMD", "cam": "Camera trigger", "ephys": "Ephys"}
 LAMP_STATE = {"connected": True, "disconnected": False, "connecting": None, "error": "error"}
 
 

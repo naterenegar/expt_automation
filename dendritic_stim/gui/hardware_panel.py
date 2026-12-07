@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
-                             QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                             QVBoxLayout, QWidget)
+                             QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                             QPushButton, QVBoxLayout, QWidget)
 
 from ..devices import DEVICE_NAMES, LABELS
 from ..hardware.daq import list_do_lines
+from ..recording import FILENAME_FIELDS, check_template
 from .common import Lamp, dspin, ispin
 
 # settings that still matter when simulating (not greyed out)
-SIM_RELEVANT = {"µm / unit XY", "µm / step Z", "Pulse"}
+SIM_RELEVANT = {"µm / unit XY", "µm / step Z", "Pulse", "File name", "", "Record before",
+                "Record after", "Test"}
 LAMP_STATE = {"connected": True, "disconnected": False, "connecting": None, "error": "error"}
 
 
@@ -65,12 +69,62 @@ class HardwarePanel(QWidget):
         self.cam_line = _combo(s.camera_trigger_line, list_do_lines())
         self.cam_pulse = dspin(s.camera_trigger_pulse_ms, 0.1, 1000, 1, 1, "ms")
 
+        # ephys rig over ssh
+        self.eph_host = QLineEdit(s.ephys_host)
+        self.eph_host.setPlaceholderText("host alias from ~/.ssh/config, or user@host")
+        self.eph_cmd = QLineEdit(s.ephys_command)
+        self.eph_cmd.setToolTip("Run on the ephys PC for each condition. {filename} is "
+                                "replaced by the recording file name (shell-quoted).\n"
+                                "The script must record until it gets Ctrl+C (SIGINT), "
+                                "then save and exit.")
+        self.eph_name = QLineEdit(s.ephys_filename)
+        self.eph_name.setToolTip("Fields: " + " ".join("{" + f + "}" for f in FILENAME_FIELDS)
+                                 + "\nPython format specs work, e.g. {index:03d}. "
+                                 "Characters other than letters, digits, . _ - become -")
+        self.eph_preview = QLabel()
+        self.eph_preview.setWordWrap(True)
+        self.eph_name.textChanged.connect(self._preview_name)
+        self._preview_name()
+        self.eph_ready = QLineEdit(s.ephys_ready_pattern)
+        self.eph_ready.setPlaceholderText("optional regex, e.g. Recording started")
+        self.eph_ready.setToolTip("If set, stimulation waits until the script prints a line "
+                                  "matching this (regular expression). Otherwise the script "
+                                  "only has to be running for 0.5 s.")
+        self.eph_pre = dspin(s.ephys_pre_s, 0, 600, 1, 0.5, "s")
+        self.eph_pre.setToolTip("Recording time before the LED is switched on / first pulse")
+        self.eph_post = dspin(s.ephys_post_s, 0, 600, 1, 0.5, "s")
+        self.eph_post.setToolTip("Recording time after the last pulse, before stopping")
+        self.eph_sig = QComboBox()
+        self.eph_sig.addItems(["INT", "TERM", "HUP"])
+        self.eph_sig.setCurrentText(s.ephys_stop_signal)
+        self.eph_sig.setToolTip("Signal sent to stop the script (INT = Ctrl+C). TERM and "
+                                "then KILL follow if it hasn't exited after the timeout.")
+        self.eph_stop_to = dspin(s.ephys_stop_timeout_s, 1, 600, 0, 5, "s")
+        self.eph_meta = QLineEdit(s.ephys_remote_meta_dir)
+        self.eph_meta.setPlaceholderText("optional, e.g. ~/recordings (local copy always kept)")
+        self.eph_test = QPushButton("Test recording (3 s)")
+        self.eph_test.setToolTip("Start a recording named test_<time>, stop it after 3 s and "
+                                 "show the script's output")
+        self.eph_test.clicked.connect(self._test_ephys)
+        # these apply live (read at each recording), so save as they are edited
+        for w in (self.eph_cmd, self.eph_name, self.eph_ready, self.eph_meta):
+            w.editingFinished.connect(self.apply_ephys)
+        for w in (self.eph_pre, self.eph_post, self.eph_stop_to):
+            w.valueChanged.connect(self.apply_ephys)
+        self.eph_sig.currentTextChanged.connect(self.apply_ephys)
+
         fields = {
             "stage": [("COM port", self.stage_port), ("µm / unit XY", self.um_xy),
                       ("µm / step Z", self.um_z)],
             "led": [("COM port", self.led_port)],
             "dmd": [("atcore.dll", _hbox(self.dll, dll_btn)), ("Device index", self.dmd_idx)],
             "cam": [("DO line", self.cam_line), ("Pulse", self.cam_pulse)],
+            "ephys": [("SSH host", self.eph_host), ("Command", self.eph_cmd),
+                      ("File name", self.eph_name), ("", self.eph_preview),
+                      ("Ready text", self.eph_ready),
+                      ("Record before", self.eph_pre), ("Record after", self.eph_post),
+                      ("Stop with", _hbox(self.eph_sig, QLabel("timeout"), self.eph_stop_to)),
+                      ("Metadata dir", self.eph_meta), ("Test", self.eph_test)],
         }
 
         for name in DEVICE_NAMES:
@@ -144,8 +198,63 @@ class HardwarePanel(QWidget):
             s.atcore_dll, s.dmd_index = self.dll.text(), self.dmd_idx.value()
         elif name == "cam":
             s.camera_trigger_line = self.cam_line.currentText()
+        elif name == "ephys":
+            self._apply_ephys()
         s.camera_trigger_pulse_ms = self.cam_pulse.value()
         s.save()
+
+    def _apply_ephys(self):
+        s = self.s
+        s.ephys_host, s.ephys_command = self.eph_host.text().strip(), self.eph_cmd.text()
+        s.ephys_filename, s.ephys_ready_pattern = self.eph_name.text(), self.eph_ready.text()
+        s.ephys_pre_s, s.ephys_post_s = self.eph_pre.value(), self.eph_post.value()
+        s.ephys_stop_signal = self.eph_sig.currentText()
+        s.ephys_stop_timeout_s = self.eph_stop_to.value()
+        s.ephys_remote_meta_dir = self.eph_meta.text().strip()
+
+    def apply_ephys(self):
+        """Save the ephys fields (also used right before a run: they apply live)."""
+        self._apply_ephys()
+        self.s.save()
+
+    def _preview_name(self):
+        try:
+            ex = check_template(self.eph_name.text())
+            self.eph_preview.setStyleSheet("color: gray")
+            self.eph_preview.setText(f"e.g. {ex}")
+        except ValueError as exc:
+            self.eph_preview.setStyleSheet("color: #c0392b")
+            self.eph_preview.setText(str(exc))
+
+    def _test_ephys(self):
+        self.apply_ephys()
+        name = f"test_{datetime.now():%Y%m%d_%H%M%S}"
+        self.eph_test.setEnabled(False)
+        self.rows["ephys"]["msg"].setText(f"Test recording {name}…")
+
+        def job(rig):
+            import time as _t
+            rec = rig.start(name)
+            _t.sleep(3)
+            code = rig.stop(rec)
+            return name, code, rec.output_tail(12)
+
+        def ok(res):
+            self.eph_test.setEnabled(True)
+            name, code, out = res
+            QMessageBox.information(self, "Test recording",
+                                    f"{name}: script exited with code {code}.\n\n"
+                                    f"Output:\n{out or '(none)'}")
+            self._state_changed("ephys")
+
+        def err(msg):
+            self.eph_test.setEnabled(True)
+            QMessageBox.warning(self, "Test recording", msg)
+            self._state_changed("ephys")
+
+        if not self.mgr.submit("ephys", job, ok, err):
+            self.eph_test.setEnabled(True)
+            QMessageBox.information(self, "Test recording", "Connect the ephys rig first.")
 
     def _connect(self, name):
         self._apply(name)
@@ -167,6 +276,8 @@ class HardwarePanel(QWidget):
         r["con"].setText("Reconnect" if state == "connected" else "Connect")
         r["dis"].setEnabled(not busy and state == "connected")
         r["sim"].setEnabled(not connected_or_busy and not busy)
+        if name == "ephys":
+            self.eph_test.setEnabled(not busy and state == "connected")
         for w in r["fields"]:
             # settings that only matter for real hardware are greyed out in simulation
             w.setEnabled(not busy and not r["sim"].isChecked())

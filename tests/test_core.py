@@ -140,9 +140,9 @@ def test_full_simulated_run():
     class Rec(RecordingControl):
         def __init__(self):
             self.calls = []
-        def start_run(self, run_id, conds): self.calls.append("start_run")          # noqa
-        def start_condition(self, i, c): self.calls.append(("start", i))            # noqa
-        def end_condition(self, i, c): self.calls.append(("end", i))                # noqa
+        def start_run(self, run_id, conds, info=None): self.calls.append("start_run")  # noqa
+        def start_condition(self, i, c, info=None): self.calls.append(("start", i))    # noqa
+        def end_condition(self, i, c, info=None): self.calls.append(("end", i))        # noqa
         def end_run(self, completed): self.calls.append(("end_run", completed))     # noqa
 
     app = QApplication.instance() or QApplication([])  # noqa: F841

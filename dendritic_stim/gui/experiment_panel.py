@@ -336,7 +336,8 @@ class ExperimentPanel(QWidget):
     # ---------- planning ----------
     def timing(self) -> TimingParams:
         return TimingParams(self.t_pulse.value(), self.t_iti.value(), self.t_inter.value(),
-                            self.t_settle.value(), self.t_gate.isChecked())
+                            self.t_settle.value(), self.t_gate.isChecked(),
+                            self.recording.overhead_s)
 
     def _timing_changed(self):
         s = self.s
@@ -504,6 +505,9 @@ class ExperimentPanel(QWidget):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         ok, msg = self.recording.check_ready()
+        if not ok and getattr(self.recording, "hard_error", False):
+            QMessageBox.critical(self, "Recording", msg)
+            return
         if not ok and QMessageBox.warning(
                 self, "Recording", f"{msg}\n\nRun anyway?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:

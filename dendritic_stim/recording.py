@@ -1,30 +1,280 @@
-"""Hook for controlling MaxWell recording/saving.
+"""Recording control: one ephys recording per condition, plus a metadata file.
 
-Not implemented yet: the plan is to coordinate saving over SSH to the MaxWell PC on the
-local network. The experiment runner already calls these methods at the right points,
-so an SSH implementation only needs to subclass RecordingControl and be passed to
-ExperimentRunner (see experiment.py).
+The experiment runner calls these hooks (see experiment.py):
+    check_ready()                         before a run (GUI thread)
+    start_run(run_id, conditions, info)   once, before the first condition
+    start_condition(index, cond, info)    -> start recording; the runner then waits pre_s
+    end_condition(index, cond, info)      after post_s -> stop recording
+    end_run(completed)                    always (also on abort / error)
+
+SshRecording starts the recording script on the ephys PC with a file name built from the
+condition (Settings.ephys_filename) and writes <run_id>_recordings.json, which maps each
+recording file name to its metadata (condition, ROI, timing, pulse times, ...). The
+file goes to the local log folder after every condition, and to the ephys PC too if
+Settings.ephys_remote_meta_dir is set.
 """
 from __future__ import annotations
+
+import json
+import os
+import re
+import string
+import time
+from datetime import datetime
+from pathlib import Path
+
+LOG_DIR = Path.home() / ".dendritic_stim" / "logs"
+FILENAME_FIELDS = ("run_id", "date", "time", "index", "roi", "nm", "power", "trials",
+                   "pulse_ms", "channel")
+META_FORMAT = "dendritic_stim recordings v1"
 
 
 class RecordingControl:
     """Default: no recording control. Every method is a no-op."""
 
     name = "none"
+    pre_s = 0.0            # recording time before the first pulse of a condition
+    post_s = 0.0           # ... and after the last one
+    overhead_s = 0.0       # extra time per condition (for the run-time estimate)
+
+    def set_logger(self, fn) -> None:
+        pass
 
     def check_ready(self) -> tuple[bool, str]:
         """Called before a run. Return (ok, message); if not ok the user is asked."""
-        return True, "MaxWell recording control not configured"
+        return True, "No ephys recording control"
 
-    def start_run(self, run_id: str, conditions) -> None:
+    def start_run(self, run_id: str, conditions, info: dict | None = None) -> None:
         pass
 
-    def start_condition(self, index: int, condition) -> None:
+    def start_condition(self, index: int, condition, info: dict | None = None) -> None:
         pass
 
-    def end_condition(self, index: int, condition) -> None:
+    def end_condition(self, index: int, condition, info: dict | None = None) -> None:
         pass
 
     def end_run(self, completed: bool) -> None:
         pass
+
+
+def _safe(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(text)).strip("-.") or "x"
+
+
+def _num(v: float) -> str:
+    """5 -> '5', 2.5 -> '2p5' (no dots inside file names)."""
+    v = float(v)
+    return str(int(v)) if v.is_integer() else f"{v:g}".replace(".", "p")
+
+
+def filename_fields(run_id, index, cond, channel="", now=None, pulse_ms=0.0) -> dict:
+    now = now or datetime.now()
+    return {"run_id": run_id, "date": f"{now:%Y%m%d}", "time": f"{now:%H%M%S}",
+            "index": index, "roi": _safe(cond.roi), "nm": cond.wavelength,
+            "power": _num(cond.power), "trials": cond.ntrials, "pulse_ms": _num(pulse_ms),
+            "channel": channel}
+
+
+def make_filename(template: str, fields: dict) -> str:
+    try:
+        name = template.format(**fields)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(f"Bad recording file name template {template!r}: {exc}. "
+                         f"Fields: {', '.join('{' + f + '}' for f in FILENAME_FIELDS)}") \
+            from None
+    return _safe(name)
+
+
+def check_template(template: str) -> str:
+    """Example file name for the template; raises ValueError if it can't be filled."""
+    for _, field, _, _ in string.Formatter().parse(template):
+        if field is not None and field.split(".")[0].split("[")[0] not in FILENAME_FIELDS:
+            raise ValueError(f"Unknown field {{{field}}} in the file name. "
+                             f"Fields: {', '.join('{' + f + '}' for f in FILENAME_FIELDS)}")
+
+    class _C:
+        roi, wavelength, power, ntrials = "12", 470, 2.5, 20
+    return make_filename(template, filename_fields("run_20260101_120000", 3, _C, "D",
+                                                   datetime(2026, 1, 1, 12, 0, 5), 10))
+
+
+def _write_json_atomic(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    os.replace(tmp, path)
+
+
+class SshRecording(RecordingControl):
+    """Starts/stops the ephys recording script over SSH, one recording per condition."""
+
+    name = "ssh"
+
+    def __init__(self, settings, manager, context=None, log_dir: Path = LOG_DIR):
+        self.s, self.mgr = settings, manager
+        self.context = context or (lambda: {})   # run-level extras (stage, calibration)
+        self.log_dir = Path(log_dir)
+        self._log = lambda msg: None
+        self.rig = None
+        self.doc = None
+        self.meta_path: Path | None = None
+        self.current = None                       # (Recording, metadata entry)
+
+    @property
+    def pre_s(self):
+        return self.s.ephys_pre_s if self._rig() is not None else 0.0
+
+    @property
+    def post_s(self):
+        return self.s.ephys_post_s if self._rig() is not None else 0.0
+
+    @property
+    def overhead_s(self):
+        # pre + post, plus ~2 s for ssh start / stop when a real rig is used
+        if self._rig() is None:
+            return 0.0
+        sim = self.mgr.worker("ephys").simulated
+        return self.s.ephys_pre_s + self.s.ephys_post_s + (0.0 if sim else 2.0)
+
+    def _rig(self):
+        return self.mgr.dev("ephys")
+
+    def set_logger(self, fn):
+        self._log = fn
+
+    def check_ready(self):
+        self.hard_error = False                  # True: the run must not start
+        try:
+            check_template(self.s.ephys_filename)
+            if "{filename}" not in self.s.ephys_command:
+                raise ValueError("The recording command (Hardware tab) has no {filename}")
+        except ValueError as exc:
+            if self._rig() is None:
+                return False, str(exc) + "\n\n(The ephys rig is not connected anyway.)"
+            self.hard_error = True
+            return False, str(exc)
+        if self._rig() is None:
+            return False, ("The ephys rig is not connected (Hardware tab): conditions "
+                           "will NOT be recorded")
+        if self.mgr.worker("ephys").simulated:
+            return True, "Ephys rig simulated: nothing is recorded (metadata is still written)"
+        return True, f"Ephys recordings on {self._rig().description}"
+
+    # ---------------------------------------------------------------- run
+    def start_run(self, run_id, conditions, info=None):
+        self.rig = self._rig()
+        self.current = None
+        if self.rig is None:
+            self.doc = None
+            return
+        self.meta_path = self.log_dir / f"{run_id}_recordings.json"
+        sim = self.mgr.worker("ephys").simulated
+        self.doc = {
+            "format": META_FORMAT,
+            "run_id": run_id,
+            "created": datetime.now().isoformat(timespec="seconds"),
+            "ephys_host": "simulated" if sim else self.rig.description,
+            "recording_command": self.s.ephys_command,
+            "filename_template": self.s.ephys_filename,
+            "pre_s": self.s.ephys_pre_s,
+            "post_s": self.s.ephys_post_s,
+            "run": {**(info or {}), **self._context()},
+            "recordings": {},
+        }
+        self._save(remote=False)
+        self._log(f"Recording metadata: {self.meta_path}")
+
+    def _context(self):
+        try:
+            return dict(self.context() or {})
+        except Exception as exc:
+            return {"context_error": str(exc)}
+
+    def start_condition(self, index, condition, info=None):
+        if self.rig is None:
+            return
+        info = info or {}
+        name = make_filename(self.s.ephys_filename, filename_fields(
+            self.doc["run_id"], index + 1, condition, info.get("led_channel", ""),
+            pulse_ms=info.get("timing", {}).get("pulse_ms", 0)))
+        base, k = name, 2
+        while name in self.doc["recordings"]:
+            name, k = f"{base}_{k}", k + 1
+        entry = {
+            "condition_index": index + 1,
+            "roi": condition.roi,
+            "wavelength_nm": condition.wavelength,
+            "power_percent": condition.power,
+            "ntrials": condition.ntrials,
+            **{k: v for k, v in info.items() if k != "pulse_unix"},
+            "command": self.rig.command_for(name),
+            "status": "starting",
+        }
+        self.doc["recordings"][name] = entry
+        self._log(f"Recording {name} on {self.rig.host}…")
+        try:
+            rec = self.rig.start(name)
+        except Exception as exc:
+            entry["status"] = "failed_to_start"
+            entry["error"] = str(exc)
+            self._save()
+            raise
+        entry.update(status="recording", record_start_unix=rec.started_unix,
+                     record_ready_unix=rec.ready_unix)
+        self.current = (rec, entry)
+        self._save(remote=False)
+
+    def end_condition(self, index, condition, info=None):
+        if self.current is None:
+            return
+        self._stop(info, "complete")
+
+    def _stop(self, info, status):
+        rec, entry = self.current
+        self.current = None
+        name = rec.filename
+        try:
+            code = self.rig.stop(rec)
+        except Exception as exc:
+            entry.update(status="stop_failed", error=str(exc))
+            self._save()
+            raise
+        entry.update(status=status, record_stop_unix=rec.stopped_unix, exit_code=code,
+                     output_tail=rec.output_tail(10))
+        if info:
+            entry["pulse_unix"] = list(info.get("pulse_unix", []))
+            entry["pulses_done"] = len(entry["pulse_unix"])
+        if code not in (0, None, 130, -2) and status == "complete":
+            entry["status"] = "complete_nonzero_exit"
+            self._log(f"Recording {name}: script exited with code {code}")
+        self._log(f"Recording {name} stopped ({entry['status']})")
+        self._save()
+
+    def end_run(self, completed):
+        if self.current is not None:
+            try:
+                self._stop(None, "aborted")
+            except Exception as exc:
+                self._log(f"Could not stop the recording: {exc}")
+        if self.doc is not None:
+            self.doc["finished"] = datetime.now().isoformat(timespec="seconds")
+            self.doc["completed"] = bool(completed)
+            try:
+                self._save()
+            except Exception as exc:
+                self._log(f"Could not save recording metadata: {exc}")
+        self.rig = None
+
+    # ---------------------------------------------------------------- metadata file
+    def _save(self, remote=True):
+        if self.doc is None:
+            return
+        self.doc["updated_unix"] = time.time()
+        _write_json_atomic(self.meta_path, self.doc)
+        rdir = self.s.ephys_remote_meta_dir.strip()
+        if remote and rdir and self.rig is not None:
+            try:
+                self.rig.write_file(f"{rdir.rstrip('/')}/{self.meta_path.name}",
+                                    json.dumps(self.doc, indent=1))
+            except Exception as exc:
+                self._log(f"Metadata copy to the ephys PC failed: {exc}")

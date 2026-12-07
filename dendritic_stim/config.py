@@ -12,9 +12,10 @@ CONFIG_PATH = Path.home() / ".dendritic_stim" / "settings.json"
 class Settings:
     # --- per-device simulation / auto-connect at startup ---
     sim: dict = field(default_factory=lambda: {"stage": True, "led": True, "dmd": True,
-                                               "cam": True})
+                                               "cam": True, "ephys": True})
     autoconnect: dict = field(default_factory=lambda: {"stage": True, "led": True,
-                                                       "dmd": True, "cam": True})
+                                                       "dmd": True, "cam": True,
+                                                       "ephys": True})
 
     # --- Prior OptiScan III stage ---
     stage_port: str = "COM3"
@@ -49,6 +50,22 @@ class Settings:
     # --- NI DAQ: camera trigger for z-stacks ---
     camera_trigger_line: str = "Dev1/port0/line2"
     camera_trigger_pulse_ms: float = 5.0
+
+    # --- ephys rig (MaxWell PC), controlled over SSH ---
+    ephys_host: str = ""                  # host or alias from ~/.ssh/config
+    ephys_ssh: str = "ssh"                # ssh client (OpenSSH; on Windows: ssh.exe)
+    # recording command run on the ephys PC; {filename} is replaced (shell-quoted)
+    ephys_command: str = "python3 ~/record.py {filename}"
+    # recording file name per condition; fields: run_id date time index roi nm power
+    # trials pulse_ms channel
+    ephys_filename: str = "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{trials}x"
+    ephys_ready_pattern: str = ""         # regex in the script's output meaning "recording"
+    ephys_ready_timeout_s: float = 30.0
+    ephys_pre_s: float = 2.0              # recording before the first pulse
+    ephys_post_s: float = 2.0             # recording after the last pulse
+    ephys_stop_signal: str = "INT"        # sent to the script's process group (Ctrl+C)
+    ephys_stop_timeout_s: float = 30.0    # wait for the script to finish its file
+    ephys_remote_meta_dir: str = ""       # also copy the metadata JSON here (ephys PC)
 
     # --- experiment timing defaults ---
     pulse_ms: float = 10.0                # DMD exposure per trial

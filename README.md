@@ -245,14 +245,52 @@ To test outside the GUI:
 
     python -c "from dendritic_stim.hardware.mosaic import MosaicDMD; print(MosaicDMD(r'C:\Program Files\Andor Mosaic 3 SDK\sdk\atcore.dll').description)"
 
-## MaxWell recording control (not implemented yet)
+## Ephys recordings over SSH (Hardware tab → Ephys rig)
 
-The TTL/UART link to MaxWell has been removed. `recording.py` defines `RecordingControl` with
-`check_ready`, `start_run`, `start_condition`, `end_condition` and `end_run`. The runner already
-calls these at the right moments. The planned SSH control to the MaxWell PC only needs to
-subclass it and be passed to `ExperimentPanel`/`ExperimentRunner`.
+Each condition gets its own recording on the ephys PC. The program runs your recording
+script there over SSH, using the system `ssh` client, so your `~/.ssh/config` applies:
+host alias, user, key and port.
 
-To match the run log to recordings by `unix_time`, keep the two PCs' clocks synchronised (NTP).
+**Order within a condition:**
+
+1. Start the script. Wait until it is running, or until it prints *Ready text* if that is set.
+2. Wait *Record before* seconds, then select the LED line and run the trials.
+3. Wait *Record after* seconds, then stop the script and wait for it to exit (it saves its file).
+4. Pause for the inter-condition interval, then start the next condition.
+
+The program never switches on light outside a recording. If the script fails to start, the
+run stops before that condition is stimulated. On abort, the light goes off first, then the
+recording is stopped.
+
+**Settings:**
+
+* **SSH host:** the alias from `~/.ssh/config`. Logging in must not ask for a password
+  (use a key or an agent). Connecting checks the login and that `setsid` exists on the ephys PC.
+* **Command:** for example `python3 ~/record.py {filename}`. `{filename}` is replaced by the
+  shell-quoted file name. The script must record until it gets Ctrl+C (SIGINT), then save
+  and exit. It runs in its own process group, and the stop signal goes to the whole group.
+  It is escalated to SIGTERM, then SIGKILL, if the script hasn't exited after *Stop with … timeout*.
+* **File name:** a template filled per condition with
+  `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse_ms} {channel}`.
+  Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`. A preview shows an example.
+* **Metadata dir** (optional): a folder on the ephys PC that also gets a copy of the metadata file.
+* **Test recording (3 s):** starts, stops and shows the script's output.
+
+**Metadata:** `~/.dendritic_stim/logs/<run_id>_recordings.json` is updated after every condition.
+It maps each recording file name to that recording's metadata:
+
+* the condition: ROI, wavelength, power, trials, LED channel;
+* the ROI's camera vertices, source file and DMD mask centroid/size;
+* timing and the unix time of every pulse;
+* recording start/ready/stop times, status, the script's exit code and the end of its output.
+
+The file also holds run-level information: stage position, calibration, ROI image and file
+alignments. The `<run_id>.csv` stimulation log now also has `record_start` and `record_stop`
+rows. Keep the two PCs' clocks synchronised (NTP) so unix times line up.
+
+With *Simulate* ticked nothing runs over SSH, but the metadata file is still written. If the
+rig is not connected, the run asks before going ahead without recordings. The run-time
+estimate includes the before/after time plus about 2 s of SSH overhead per condition.
 
 ## ⚠ Check on the rig
 

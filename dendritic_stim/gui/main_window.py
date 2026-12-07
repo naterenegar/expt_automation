@@ -9,6 +9,7 @@ from .calibration_panel import CalibrationPanel
 from .dmd_panel import DmdPanel
 from .experiment_panel import ExperimentPanel
 from .hardware_panel import HardwarePanel
+from ..recording import SshRecording
 from .stage_panel import StagePanel
 from .status_panel import StatusPanel
 
@@ -42,7 +43,9 @@ class MainWindow(QMainWindow):
         split.setStretchFactor(1, 0)
         self.setCentralWidget(split)
         self.dmd_panel = DmdPanel(settings, self.mgr)
-        self.exp_panel = ExperimentPanel(settings, self.mgr, self.dmd_panel)
+        self._stage_pos = None
+        self.recording = SshRecording(settings, self.mgr, self._run_context)
+        self.exp_panel = ExperimentPanel(settings, self.mgr, self.dmd_panel, self.recording)
         self.cal_panel = CalibrationPanel(settings, self.mgr)
         self.cal_panel.calibration_saved.connect(self.dmd_panel.calibration_changed)
         self.stage_panel = StagePanel(settings, self.mgr)
@@ -66,6 +69,13 @@ class MainWindow(QMainWindow):
         sp = self.status_panel
         sp.stop_requested.connect(self.emergency_stop)
         self.stage_panel.position_changed.connect(sp.set_position)
+        self.stage_panel.position_changed.connect(
+            lambda u, v, w: setattr(self, "_stage_pos", [round(u, 2), round(v, 2), round(w, 2)]))
+        # pre/post recording time is part of the run-time estimate
+        self.mgr.state_changed.connect(
+            lambda n: n == "ephys" and self.exp_panel._update_estimate())
+        for w in (self.hw_panel.eph_pre, self.hw_panel.eph_post):
+            w.valueChanged.connect(lambda *_: self.exp_panel._update_estimate())
         self.exp_panel.status_changed.connect(sp.set_experiment)
         self.cal_panel.calibration_saved.connect(sp.calibration_changed)
         self.cal_panel.dmd_shown.connect(sp.note_dmd)
@@ -75,6 +85,21 @@ class MainWindow(QMainWindow):
         self.restore_layout()
         if autoconnect:   # after the window is shown; connecting happens on worker threads
             QTimer.singleShot(0, self._autoconnect)
+
+    def _run_context(self) -> dict:
+        """Extra run-level metadata for the recordings file (read on the runner thread:
+        only plain values, no widget calls)."""
+        cal = self.s.dmd_calibration or {}
+        d = self.dmd_panel
+        return {
+            "stage_position_um": self._stage_pos,
+            "calibration": {k: cal.get(k) for k in ("model", "rms", "saved") if k in cal},
+            "roi_image": d._image_path or None,
+            "roi_files": {f["path"]: {"scale": [f["align"].sx, f["align"].sy],
+                                      "offset_px": [f["align"].tx, f["align"].ty],
+                                      "aligned": f["aligned"]}
+                          for f in list(d.files.values()) if f.get("path")},
+        }
 
     def _add_tab(self, panel, title):
         """Each tab scrolls if the window is smaller than the tab's content, so the

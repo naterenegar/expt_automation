@@ -1,0 +1,214 @@
+"""Ephys coordination: the SSH rig (with a fake `ssh` that runs the command locally),
+file names, the metadata file, and the order recording / stimulation in a run."""
+import json
+import os
+import shutil
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from dendritic_stim.config import Settings  # noqa: E402
+from dendritic_stim.experiment import Condition  # noqa: E402
+from dendritic_stim.recording import (SshRecording, check_template,  # noqa: E402
+                                      filename_fields, make_filename)
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+needs_posix = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("setsid"),
+                                 reason="needs a POSIX shell and setsid")
+
+FAKE_SSH = """#!{py}
+import os, sys
+args = sys.argv[1:]
+while args and args[0].startswith("-"):
+    args = args[2:] if args[0] in ("-o", "-p", "-i", "-l") else args[1:]
+host, cmd = args[0], args[-1]
+os.execvp("sh", ["sh", "-c", cmd])
+"""
+
+# a "recording script": records until Ctrl+C, then writes its file and exits 0
+RECORDER = """import signal, sys, time
+out, stop = sys.argv[1], []
+signal.signal(signal.SIGINT, lambda *a: stop.append(1))
+print("Recording started", out, flush=True)
+while not stop:
+    time.sleep(0.02)
+open(out, "w").write("data")
+print("saved", out, flush=True)
+"""
+
+
+@pytest.fixture
+def rig_settings(tmp_path):
+    ssh = tmp_path / "fake_ssh"
+    ssh.write_text(FAKE_SSH.format(py=sys.executable))
+    ssh.chmod(ssh.stat().st_mode | stat.S_IEXEC)
+    (tmp_path / "rec.py").write_text(RECORDER)
+    s = Settings()
+    s.ephys_host, s.ephys_ssh = "ephys-pc", str(ssh)
+    s.ephys_command = f"cd {tmp_path} && exec {sys.executable} rec.py {{filename}}.dat"
+    s.ephys_ready_pattern = "Recording started"
+    s.ephys_pre_s = s.ephys_post_s = 0.2
+    s.ephys_stop_timeout_s = 5
+    s.ephys_remote_meta_dir = str(tmp_path / "remote_meta")
+    return s
+
+
+def test_filename_template():
+    c = Condition("12 a", 470, 2.5, 20)
+    f = filename_fields("run_x", 3, c, "A", pulse_ms=10)
+    assert make_filename("c{index:03d}_roi-{roi}_{nm}nm_{power}pct", f) == \
+        "c003_roi-12-a_470nm_2p5pct"
+    assert make_filename("a b/c;{trials}x", f) == "a-b-c-20x"
+    assert check_template(Settings().ephys_filename).startswith("20260101_120005_c003")
+    with pytest.raises(ValueError):
+        check_template("{nope}")
+
+
+@needs_posix
+def test_ssh_rig_start_stop(rig_settings, tmp_path):
+    from dendritic_stim.hardware.ephys import EphysRig
+    rig = EphysRig(rig_settings)
+    assert rig.description.startswith("ephys-pc")
+    rec = rig.start("my file")
+    assert rec.pgid and rec.running and rec.ready_unix
+    time.sleep(0.2)
+    assert not (tmp_path / "my file.dat").exists()      # still recording
+    code = rig.stop(rec)
+    assert code == 0 and (tmp_path / "my file.dat").read_text() == "data"
+    assert "saved" in rec.output_tail()
+    rig.write_file(str(tmp_path / "sub" / "m.json"), '{"a": 1}')
+    assert json.loads((tmp_path / "sub" / "m.json").read_text()) == {"a": 1}
+
+
+@needs_posix
+def test_ssh_rig_start_failure(rig_settings):
+    from dendritic_stim.hardware.ephys import EphysRig
+    from dendritic_stim.hardware.serial_port import DeviceError
+    rig_settings.ephys_command = "echo boom; exit 3 # {filename}"
+    rig = EphysRig(rig_settings)
+    with pytest.raises(DeviceError, match="boom"):
+        rig.start("x")
+    assert not rig.active
+
+
+class _Worker:
+    def __init__(self, dev, sim):
+        self.dev, self.simulated = dev, sim
+
+
+class _Mgr:
+    def __init__(self, dev, sim=False):
+        self.w = _Worker(dev, sim)
+
+    def dev(self, name):
+        return self.w.dev
+
+    def worker(self, name):
+        return self.w
+
+
+def _run(runner):
+    from PyQt5.QtCore import QEventLoop, QTimer
+    from PyQt5.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    result, loop = {}, QEventLoop()
+    runner.finished.connect(lambda ok, msg: (result.update(ok=ok, msg=msg), loop.quit()))
+    QTimer.singleShot(0, runner.run)
+    QTimer.singleShot(20000, loop.quit)
+    loop.exec_()
+    return result
+
+
+@needs_posix
+def test_run_records_each_condition(rig_settings, tmp_path):
+    from dendritic_stim.experiment import ExperimentRunner, TimingParams, generate_conditions
+    from dendritic_stim.hardware.coolled import SimCoolLED
+    from dendritic_stim.hardware.ephys import EphysRig
+    from dendritic_stim.hardware.mosaic import SimMosaicDMD
+    from dendritic_stim.roi import load_rois
+
+    rig = EphysRig(rig_settings)
+    rec = SshRecording(rig_settings, _Mgr(rig), lambda: {"stage_position_um": [1, 2, 3]},
+                       log_dir=tmp_path / "logs")
+    led, dmd = SimCoolLED(), SimMosaicDMD()
+    lit = []                       # (time, any LED on) to check light vs recording
+    orig_on, orig_sel = led.set_on, led.select
+    led.set_on = lambda ch, on: (lit.append((time.time(), "on", on)), orig_on(ch, on))
+    led.select = lambda ch, on: (lit.append((time.time(), "sel", on)), orig_sel(ch, on))
+    rois = {r.name: r for r in load_rois(EXAMPLES / "dends-v2.rgn")}
+    conds = generate_conditions(list(rois)[:2], {470: [5]}, 3)
+    t = TimingParams(pulse_ms=5, iti_s=0.05, inter_condition_s=0.01, led_settle_s=0,
+                     extra_per_condition_s=rec.overhead_s)
+    result = _run(ExperimentRunner(led, dmd, conds, rois, t, rec))
+    assert result.get("ok"), result
+
+    doc = json.loads(rec.meta_path.read_text())
+    assert doc["completed"] and doc["run"]["stage_position_um"] == [1, 2, 3]
+    names = list(doc["recordings"])
+    assert len(names) == 2 and all(f"_c{i:03d}_" in n for i, n in zip((1, 2), names))
+    assert all(n.endswith("_470nm_5pct_3x") for n in names)
+    for n, e in doc["recordings"].items():
+        assert e["status"] == "complete" and e["exit_code"] == 0
+        assert (tmp_path / f"{n}.dat").exists()            # the script saved its file
+        assert len(e["pulse_unix"]) == 3 and e["roi_vertices_camera"]
+        # recording runs >= pre_s before the first light and >= post_s after the last
+        light = [ts for ts, kind, on in lit if on and e["record_ready_unix"] <= ts
+                 <= e["record_stop_unix"]]
+        assert e["record_ready_unix"] + 0.2 <= min(light) + 0.01
+        assert e["pulse_unix"][-1] + 0.2 <= e["record_stop_unix"]
+    # no light outside a recording
+    spans = [(e["record_ready_unix"], e["record_stop_unix"])
+             for e in doc["recordings"].values()]
+    for ts, kind, on in lit:
+        if on:
+            assert any(a <= ts <= b for a, b in spans), (ts, kind)
+    remote = Path(rig_settings.ephys_remote_meta_dir) / rec.meta_path.name
+    assert json.loads(remote.read_text())["recordings"].keys() == doc["recordings"].keys()
+
+
+@needs_posix
+def test_failed_recording_stops_run_before_light(rig_settings, tmp_path):
+    from dendritic_stim.experiment import ExperimentRunner, TimingParams, generate_conditions
+    from dendritic_stim.hardware.coolled import SimCoolLED
+    from dendritic_stim.hardware.ephys import EphysRig
+    from dendritic_stim.hardware.mosaic import SimMosaicDMD
+    from dendritic_stim.roi import load_rois
+
+    rig = EphysRig(rig_settings)
+    rig_settings.ephys_command = "echo no disk; exit 1 # {filename}"
+    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs")
+    led, dmd = SimCoolLED(), SimMosaicDMD()
+    fired = []
+    orig = dmd.fire_frame
+    dmd.fire_frame = lambda i: (fired.append(i), orig(i))
+    rois = {r.name: r for r in load_rois(EXAMPLES / "dends-v2.rgn")}
+    conds = generate_conditions(list(rois)[:1], {470: [5]}, 2)
+    result = _run(ExperimentRunner(led, dmd, conds, rois, TimingParams(led_settle_s=0), rec))
+    assert not result["ok"] and "no disk" in result["msg"]
+    assert not fired and not conds[0].done
+    doc = json.loads(rec.meta_path.read_text())
+    (entry,) = doc["recordings"].values()
+    assert entry["status"] == "failed_to_start" and doc["completed"] is False
+
+
+def test_simulated_rig_writes_metadata(tmp_path):
+    from dendritic_stim.hardware.ephys import SimEphysRig
+    s = Settings()
+    rec = SshRecording(s, _Mgr(SimEphysRig(s), sim=True), log_dir=tmp_path)
+    assert rec.check_ready()[0]
+    rec.start_run("run_1", [])
+    c = Condition("3", 555, 10, 5)
+    rec.start_condition(0, c, {"led_channel": "E", "timing": {"pulse_ms": 10},
+                               "pulse_unix": []})
+    rec.end_condition(0, c, {"pulse_unix": [1.0, 2.0]})
+    rec.end_run(True)
+    doc = json.loads((tmp_path / "run_1_recordings.json").read_text())
+    (name, e), = doc["recordings"].items()
+    assert "_c001_roi-3_555nm_10pct_5x" in name and e["pulses_done"] == 2
+    assert doc["ephys_host"] == "simulated"
