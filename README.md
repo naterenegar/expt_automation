@@ -458,6 +458,9 @@ estimate includes the before/after time plus about 2 s of SSH overhead per condi
   * The minimum dT floor is read with `AT_GetFloatMin(SequenceExposureTime)`.
 
   Use *Play on DMD* with a camera (or a photodiode) to check the timing of a short sequence.
+* **DMD-timed trials.** Check with a photodiode that a condition's pulses come exactly one
+  period apart (`SequenceLoopCount` repeats the stimulus + dark interval), and that an
+  interval longer than the DMD's maximum exposure (split with `FrameCycleCount`) is right.
 
 * **Capture region units.** Binning is read from `Binning = n`. The crop offset from
   `Capture Region = (X0=…, Y0=…)` is assumed to be in *unbinned* sensor pixels. It only
