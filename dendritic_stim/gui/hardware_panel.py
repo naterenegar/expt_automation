@@ -84,7 +84,7 @@ class HardwarePanel(QWidget):
                                  "(relative to the script's working directory, or start "
                                  "with / or ~/).\nIn each part, characters other than "
                                  "letters, digits, . _ , - become -.\n"
-                                 "{roi} is the condition's ROI set, e.g. 3-5,7-9")
+                                 "{roi} is the condition's ROI set, commas written as n: 3-5,7-9 -> 3-5n7-9")
         self.eph_preview = QLabel()
         self.eph_preview.setWordWrap(True)
         self.eph_name.textChanged.connect(self._preview_name)

@@ -70,10 +70,12 @@ def test_filename_template():
     assert make_filename("/data/../x/{roi}", f) == "/data/x/12-a"
     assert make_filename("~/rec/{nm}", f) == "~/rec/470"
     assert "/" not in make_filename("{roi}", filename_fields("r", 1, Condition("a/b", 1, 1, 1)))
+    # ROI sets: commas are written as "n"
+    assert make_filename("{roi}", filename_fields("r", 1, Condition("3-5,7-9", 1, 1, 1))) == "3-5n7-9"
     from dendritic_stim.hardware.ephys import quote_path
     assert quote_path("~/rec/a b") == "~/'rec/a b'" and quote_path("/d/x") == "/d/x"
     assert check_template(Settings().ephys_filename) == \
-        "20260101_120005_c003_roi-3-5,7-9_470nm_2p5pct_10ms_20x"
+        "20260101_120005_c003_roi-3-5n7-9_470nm_2p5pct_10ms_20x"
     assert make_filename("{pulse}_{pulse_ms}", filename_fields("r", 1, c, pulse_ms=2.5)) == \
         "2p5ms_2p5"
     from dendritic_stim.recording import repetition_suffix
@@ -262,7 +264,7 @@ def test_roi_set_condition(rig_settings, tmp_path):
     assert len(uploaded) == 1 and np.array_equal(uploaded[0] > 0, want > 0)
     doc = json.loads(rec.meta_path.read_text())
     (name, e), = doc["recordings"].items()
-    assert name == f"c1_roi-{spec}" and (tmp_path / f"{name}.dat").exists()
+    assert name == f"c1_roi-{spec.replace(',', 'n')}" and (tmp_path / f"{name}.dat").exists()
     assert e["roi_members"] == [names[0], names[1], names[3]] and len(e["rois"]) == 3
     assert e["roi"] == spec
 

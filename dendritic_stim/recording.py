@@ -58,8 +58,13 @@ class RecordingControl:
 
 
 def _safe(text: str) -> str:
-    # commas stay: ROI sets look like "3-5,7-9"
     return re.sub(r"[^A-Za-z0-9._,-]+", "-", str(text)).strip("-.,") or "x"
+
+
+def roi_field(roi) -> str:
+    """{roi} in file names: commas of an ROI set are written as 'n' ("3-5,7-9" ->
+    "3-5n7-9")."""
+    return _safe(str(roi).replace(",", "n"))
 
 
 def _num(v: float) -> str:
@@ -72,7 +77,7 @@ def filename_fields(run_id, index, cond, channel="", now=None, pulse_ms=0.0,
                     rep=1) -> dict:
     now = now or datetime.now()
     return {"run_id": run_id, "date": f"{now:%Y%m%d}", "time": f"{now:%H%M%S}",
-            "index": index, "roi": _safe(cond.roi), "nm": cond.wavelength,
+            "index": index, "roi": roi_field(cond.roi), "nm": cond.wavelength,
             "power": _num(cond.power), "trials": cond.ntrials,
             "pulse": f"{_num(pulse_ms)}ms", "pulse_ms": _num(pulse_ms),
             "channel": channel, "rep": rep, "seq": seq_field(cond)}
