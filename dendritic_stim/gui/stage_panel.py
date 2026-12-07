@@ -252,8 +252,14 @@ class StagePanel(QWidget):
         self.z_relative.setChecked(True)
         self.z_trigger = QCheckBox("Send camera TTL at each plane")
         self.z_trigger.setChecked(True)
-        f.addRow("Bottom (deepest)", self.z_bottom)
-        f.addRow("Top", self.z_top)
+        for label, spin in (("Bottom (deepest)", self.z_bottom), ("Top", self.z_top)):
+            h = QHBoxLayout()
+            h.addWidget(spin, 1)
+            b = QPushButton("Set Z")
+            b.setToolTip("Use the stage's current Z (turns off 'Relative to current Z')")
+            b.clicked.connect(lambda _=False, sp=spin: self.set_z_here(sp))
+            h.addWidget(b)
+            f.addRow(label, h)
         f.addRow("Step", self.z_step)
         f.addRow("Dwell before trigger", self.z_dwell)
         f.addRow(self.z_relative)
@@ -424,6 +430,15 @@ class StagePanel(QWidget):
             b, t = t, b
         n = int(np.floor((t - b) / st + 1e-9)) + 1
         return [b + i * st for i in range(n)]
+
+    def set_z_here(self, spin):
+        """Fill a Z-stack limit with the current stage Z (chip frame). The limits are
+        then absolute positions, so 'Relative to current Z' is switched off."""
+        def ok(pos):
+            self._on_position(pos)
+            spin.setValue(self.frame.to_user(*pos)[2])
+            self.z_relative.setChecked(False)
+        self.mgr.submit("stage", lambda d: d.position(), ok)
 
     def _update_z_info(self):
         n = len(self._z_positions())

@@ -110,6 +110,9 @@ divider to resize the column. Window and column sizes are remembered between ses
      `U`/`D`. A red warning appears if the step the controller reports is far from the request.
    * Z-stack runs bottom → top. A camera TTL is sent at each plane if the camera trigger is
      connected.
+   * To set the limits, focus on the bottom and press *Set Z* on the Bottom line, then focus
+     on the top and press *Set Z* on the Top line. This switches *Relative to current Z* off,
+     since the limits are now absolute positions.
 3. **ROIs & DMD**: **draw ROIs on a camera image or z-stack** (recommended, see below), or
    load Andor iQ `.rgn` files. For `.rgn` files only `_FRAPPA` regions are loaded, named by
    their iQ label, and each file must first be **aligned to a camera image** (see below).
