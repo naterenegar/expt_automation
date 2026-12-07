@@ -321,7 +321,7 @@ recording is stopped.
     those directories if they don't exist.
   * A path starting with `/` or `~/` is absolute, and the program creates its directories
     on the ephys PC first.
-  * Within each part, characters other than letters, digits and `. _ -` become `-`. Empty
+  * Within each part, characters other than letters, digits and `. _ , -` become `-`. Empty
     and `..` parts are dropped.
   * The metadata JSON uses the full path as the key.
 * **Metadata dir** (optional): a folder on the ephys PC that also gets a copy of the metadata file.
