@@ -126,7 +126,7 @@ divider to resize the column. Window and column sizes are remembered between ses
    * **ROI sets** stimulate several ROIs together in one condition; their DMD masks are OR'ed
      into one pattern. Type the sets separated by `;`, e.g. `3-5,7-9; 12; 2,6`.
      * Within a set, use names or ranges separated by commas. `3-5,7-9` means ROIs 3, 4, 5,
-       7, 8 and 9. `D1-4` works for drawn ROIs.
+       7, 8 and 9.
      * Leave the field empty to use every checked ROI on its own, as before.
      * The ROI cell of the condition table also accepts a typed set. Sets are written in a
        short form (`9,8,7` → `7-9`), and a set with unknown ROIs is shown in red.
@@ -177,7 +177,7 @@ start.
    image comes back too if it still exists. The app asks before quitting with unsaved
    drawn ROIs.
 
-Drawn ROIs are named D1, D2, … and the list shows the plane each was drawn on. The plane is
+Drawn ROIs are numbered with the lowest free number (1, 2, …), and the list shows the plane each was drawn on. The plane is
 only a note: the DMD pattern is the same 2-D mask whatever the plane.
 
 ### Binning and crop
@@ -305,9 +305,17 @@ recording is stopped.
   and exit. It runs in its own process group, and the stop signal goes to the whole group.
   It is escalated to SIGTERM, then SIGKILL, if the script hasn't exited after *Stop with … timeout*.
 * **File name:** a template filled per condition with
-  `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse_ms} {channel}`.
-  Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`. `{roi}` is the
-  condition's ROI set, e.g. `3-5,7-9` (commas are kept). A preview shows an example.
+  `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse} {pulse_ms} {channel} {rep}`.
+  * Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`.
+  * `{roi}` is the condition's ROI set, e.g. `3-5,7-9` (commas are kept).
+  * `{pulse}` is the DMD pulse length with its unit (`10ms`); `{pulse_ms}` is the number alone.
+  * The default is `{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}_{trials}x`.
+  * A preview shows an example.
+  * **Repetitions:** if the same condition (ROI set, wavelength, power, trials) appears more
+    than once in the list, its recordings get `_1`, `_2`, … at the end. The count runs over
+    the whole list, finished conditions included, so a resumed run keeps the numbers. Put
+    `{rep}` in the template to place the number yourself.
+  * If two different conditions still end up with the same name, the second gets `_dup2`.
   * Use `/` for directories, e.g. `{date}/{run_id}/c{index:03d}_roi-{roi}`.
   * A relative path is relative to the script's working directory. Your script must create
     those directories if they don't exist.

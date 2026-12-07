@@ -697,10 +697,11 @@ class DmdPanel(QWidget):
         return self.files[DRAWN]
 
     def _next_name(self):
+        """Drawn ROIs are numbered: the lowest number not used by any ROI."""
         k = 1
-        while f"D{k}" in self.rois:
+        while str(k) in self.rois:
             k += 1
-        return f"D{k}"
+        return str(k)
 
     def _drawn(self, shape, pts):
         if self.locked:

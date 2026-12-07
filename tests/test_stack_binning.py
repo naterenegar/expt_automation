@@ -107,7 +107,7 @@ def test_binned_stack_is_scaled_onto_calibration_pixels(tmp_path):
     assert (r.width(), r.height()) == (16, 12)
     # a rectangle drawn in the view is in scene = calibration pixels
     p._drawn("rectangle", np.array([[2, 2], [10, 2], [10, 8], [2, 8]], float))
-    assert np.allclose(p.rois["D1"].vertices.max(axis=0), [10, 8])
+    assert np.allclose(p.rois["1"].vertices.max(axis=0), [10, 8])
     # binning set by hand wins
     p.bin_spin.setValue(4)
     assert p.image_to_camera() == (4.0, 0.0, 0.0)
@@ -117,7 +117,7 @@ def test_binned_stack_is_scaled_onto_calibration_pixels(tmp_path):
     save_camera_rois(p.camera_rois(), f, "", p.cal_frame())
     q = _panel(tmp_path, cal_binning=2)
     q.add_file(str(f), load_rois(f))
-    assert np.allclose(q.rois["D1"].vertices.max(axis=0), [5, 4])
+    assert np.allclose(q.rois["1"].vertices.max(axis=0), [5, 4])
 
 
 def test_right_click_finishes_polygon(tmp_path):

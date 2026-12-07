@@ -272,7 +272,7 @@ class ExperimentPanel(QWidget):
         self.gen_groups.setToolTip(
             "ROI sets, separated by ';'. Each set is one condition's ROI: its ROIs are "
             "stimulated together (masks OR'ed).\nWithin a set: names or ranges, separated "
-            "by commas: 3-5,7-9 = ROIs 3, 4, 5, 7, 8, 9 (D1-4 works for drawn ROIs).\n"
+            "by commas: 3-5,7-9 = ROIs 3, 4, 5, 7, 8, 9.\n"
             "Empty: every checked ROI on its own.")
         self.gen_groups.textChanged.connect(self.rois_updated)
         grid.addWidget(QLabel("ROI sets"), r, 0, 1, 2)

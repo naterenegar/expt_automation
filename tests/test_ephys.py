@@ -72,7 +72,13 @@ def test_filename_template():
     assert "/" not in make_filename("{roi}", filename_fields("r", 1, Condition("a/b", 1, 1, 1)))
     from dendritic_stim.hardware.ephys import quote_path
     assert quote_path("~/rec/a b") == "~/'rec/a b'" and quote_path("/d/x") == "/d/x"
-    assert check_template(Settings().ephys_filename).startswith("20260101_120005_c003")
+    assert check_template(Settings().ephys_filename) == \
+        "20260101_120005_c003_roi-3-5,7-9_470nm_2p5pct_10ms_20x"
+    assert make_filename("{pulse}_{pulse_ms}", filename_fields("r", 1, c, pulse_ms=2.5)) == \
+        "2p5ms_2p5"
+    from dendritic_stim.recording import repetition_suffix
+    assert repetition_suffix("x", 2, 3) == "_2" and repetition_suffix("x", 1, 1) == ""
+    assert repetition_suffix("x_r{rep}", 2, 3) == ""         # placed by the template
     with pytest.raises(ValueError):
         check_template("{nope}")
 
@@ -164,7 +170,7 @@ def test_run_records_each_condition(rig_settings, tmp_path):
     assert doc["completed"] and doc["run"]["stage_position_um"] == [1, 2, 3]
     names = list(doc["recordings"])
     assert len(names) == 2 and all(f"_c{i:03d}_" in n for i, n in zip((1, 2), names))
-    assert all(n.endswith("_470nm_5pct_3x") for n in names)
+    assert all(n.endswith("_470nm_5pct_5ms_3x") for n in names)
     for n, e in doc["recordings"].items():
         assert e["status"] == "complete" and e["exit_code"] == 0
         assert (tmp_path / f"{n}.dat").exists()            # the script saved its file
@@ -222,7 +228,7 @@ def test_simulated_rig_writes_metadata(tmp_path):
     rec.end_run(True)
     doc = json.loads((tmp_path / "run_1_recordings.json").read_text())
     (name, e), = doc["recordings"].items()
-    assert "_c001_roi-3_555nm_10pct_5x" in name and e["pulses_done"] == 2
+    assert "_c001_roi-3_555nm_10pct_10ms_5x" in name and e["pulses_done"] == 2
     assert doc["ephys_host"] == "simulated"
 
 
@@ -259,3 +265,34 @@ def test_roi_set_condition(rig_settings, tmp_path):
     assert name == f"c1_roi-{spec}" and (tmp_path / f"{name}.dat").exists()
     assert e["roi_members"] == [names[0], names[1], names[3]] and len(e["rois"]) == 3
     assert e["roi"] == spec
+
+
+def test_repetitions():
+    from dendritic_stim.experiment import repetitions
+    a, b = Condition("3-5", 470, 5, 10), Condition("3-5", 470, 10, 10)
+    conds = [a, b, Condition("3-5", 470, 5.0, 10), a, Condition("3-5", 470, 5, 20)]
+    assert repetitions(conds) == [(1, 3), (1, 1), (2, 3), (3, 3), (1, 1)]
+
+
+@needs_posix
+def test_repeated_conditions_get_suffix(rig_settings, tmp_path):
+    from dendritic_stim.experiment import ExperimentRunner, TimingParams
+    from dendritic_stim.hardware.coolled import SimCoolLED
+    from dendritic_stim.hardware.ephys import EphysRig
+    from dendritic_stim.hardware.mosaic import SimMosaicDMD
+    from dendritic_stim.roi import load_rois
+
+    rig = EphysRig(rig_settings)
+    rig_settings.ephys_filename = "roi-{roi}_{nm}nm_{power}pct_{pulse}"
+    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs")
+    rois = {r.name: r for r in load_rois(EXAMPLES / "dends-v2.rgn")}
+    conds = [Condition("1", 470, 5, 1), Condition("2", 470, 5, 1),
+             Condition("1", 470, 5, 1)]
+    conds[0].done = True             # resumed run: numbering still counts the done one
+    t = TimingParams(pulse_ms=10, iti_s=0.01, led_settle_s=0)
+    result = _run(ExperimentRunner(SimCoolLED(), SimMosaicDMD(), conds, rois, t, rec))
+    assert result.get("ok"), result
+    doc = json.loads(rec.meta_path.read_text())
+    assert list(doc["recordings"]) == ["roi-2_470nm_5pct_10ms", "roi-1_470nm_5pct_10ms_2"]
+    e = doc["recordings"]["roi-1_470nm_5pct_10ms_2"]
+    assert (e["repetition"], e["repetitions"]) == (2, 2)

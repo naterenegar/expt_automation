@@ -83,6 +83,22 @@ def estimate_runtime(conds: list[Condition], t: TimingParams, only_remaining=Fal
     return sum(condition_duration(c, t) for c in conds if not (only_remaining and c.done))
 
 
+def repetitions(conds: list[Condition]) -> list[tuple[int, int]]:
+    """(n, total) per condition: it is the n-th of `total` identical conditions (same ROI
+    set, wavelength, power and trials) in the whole list. Counted over the full list,
+    done ones included, so numbers stay the same when an aborted run is resumed."""
+    key = lambda c: (c.roi, c.wavelength, float(c.power), c.ntrials)  # noqa: E731
+    total: dict = {}
+    for c in conds:
+        total[key(c)] = total.get(key(c), 0) + 1
+    seen: dict = {}
+    out = []
+    for c in conds:
+        seen[key(c)] = seen.get(key(c), 0) + 1
+        out.append((seen[key(c)], total[key(c)]))
+    return out
+
+
 def save_conditions(path: str | Path, conds: list[Condition]) -> None:
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["roi", "wavelength_nm", "power", "ntrials", "done"])
@@ -172,6 +188,7 @@ class ExperimentRunner(QObject):
             if bad:
                 raise RuntimeError("Conditions reference unknown ROIs: " + "; ".join(bad))
             needed = list(members)
+            reps = repetitions(self.conds)
             chan = {nm: ch for nm, ch in reversed(lines_by_wavelength(led.wavelengths))}
             absent = sorted({self.conds[i].wavelength for i in todo} - set(chan))
             if absent:
@@ -219,6 +236,8 @@ class ExperimentRunner(QObject):
                     info = self._condition_info(run_id, i, ch,
                                                 [self.rois[n] for n in members[c.roi]],
                                                 masks[c.roi])
+                    info.update(zip(("repetition", "repetitions"), reps[i]))
+                    info["timing"] = self._timing_info()
                     # the recording starts (and is confirmed running) before any light
                     self.rec.start_condition(i, c, info)
                     w.writerow([datetime.now().isoformat(), time.time(), "record_start",

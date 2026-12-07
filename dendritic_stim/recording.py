@@ -25,7 +25,7 @@ from pathlib import Path
 
 LOG_DIR = Path.home() / ".dendritic_stim" / "logs"
 FILENAME_FIELDS = ("run_id", "date", "time", "index", "roi", "nm", "power", "trials",
-                   "pulse_ms", "channel")
+                   "pulse", "pulse_ms", "channel", "rep")
 META_FORMAT = "dendritic_stim recordings v1"
 
 
@@ -68,12 +68,20 @@ def _num(v: float) -> str:
     return str(int(v)) if v.is_integer() else f"{v:g}".replace(".", "p")
 
 
-def filename_fields(run_id, index, cond, channel="", now=None, pulse_ms=0.0) -> dict:
+def filename_fields(run_id, index, cond, channel="", now=None, pulse_ms=0.0,
+                    rep=1) -> dict:
     now = now or datetime.now()
     return {"run_id": run_id, "date": f"{now:%Y%m%d}", "time": f"{now:%H%M%S}",
             "index": index, "roi": _safe(cond.roi), "nm": cond.wavelength,
-            "power": _num(cond.power), "trials": cond.ntrials, "pulse_ms": _num(pulse_ms),
-            "channel": channel}
+            "power": _num(cond.power), "trials": cond.ntrials,
+            "pulse": f"{_num(pulse_ms)}ms", "pulse_ms": _num(pulse_ms),
+            "channel": channel, "rep": rep}
+
+
+def repetition_suffix(template: str, rep: int, reps: int) -> str:
+    """'_N' for the N-th repetition of a condition that occurs more than once in the
+    list (unless the template places {rep} itself)."""
+    return f"_{rep}" if reps > 1 and "{rep" not in template else ""
 
 
 def make_filename(template: str, fields: dict) -> str:
@@ -210,12 +218,15 @@ class SshRecording(RecordingControl):
         if self.rig is None:
             return
         info = info or {}
-        name = make_filename(self.s.ephys_filename, filename_fields(
+        tpl = self.s.ephys_filename
+        rep, reps = info.get("repetition", 1), info.get("repetitions", 1)
+        name = make_filename(tpl, filename_fields(
             self.doc["run_id"], index + 1, condition, info.get("led_channel", ""),
-            pulse_ms=info.get("timing", {}).get("pulse_ms", 0)))
+            pulse_ms=info.get("timing", {}).get("pulse_ms", 0), rep=rep))
+        name += repetition_suffix(tpl, rep, reps)
         base, k = name, 2
-        while name in self.doc["recordings"]:
-            name, k = f"{base}_{k}", k + 1
+        while name in self.doc["recordings"]:     # the template doesn't tell them apart
+            name, k = f"{base}_dup{k}", k + 1
         entry = {
             "condition_index": index + 1,
             "roi": condition.roi,
