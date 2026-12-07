@@ -272,3 +272,10 @@ def test_roi_sets():
     assert format_roi_set(["12"]) == "12"
     for spec in ("3-5,7-9", "1,3,12", "D1-3,x"):
         assert format_roi_set(parse_roi_set(spec, names)) == spec
+    # bare numbers find prefixed names (exact names win; ambiguity is an error)
+    d = [f"D{i}" for i in range(1, 12)]
+    assert parse_roi_set("3-5,7,11", d) == ["D3", "D4", "D5", "D7", "D11"]
+    assert parse_roi_set("3", d + ["3"]) == ["3"]
+    for bad in ("3", "12-13"):
+        with pytest.raises(ValueError):
+            parse_roi_set(bad, d + ["A3", "A12"])

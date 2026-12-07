@@ -43,6 +43,7 @@ class Settings:
     seq_overlap: bool = True              # DMD OverlapMode: no mirrors-off time between frames
     seq_min_dt_ms: float = 0.1            # shortest stretch between edges (≥ DMD minimum)
     seq_pulse_ms: float = 10.0            # width of new pulses
+    gen_singles: bool = False             # also one condition per checked ROI on its own
     gen_roi_groups: str = ""              # "3-5,7-9; 12" (empty: each checked ROI alone)
 
     # --- Andor Mosaic 3 DMD ---

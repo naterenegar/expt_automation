@@ -127,7 +127,11 @@ divider to resize the column. Window and column sizes are remembered between ses
      into one pattern. Type the sets separated by `;`, e.g. `3-5,7-9; 12; 2,6`.
      * Within a set, use names or ranges separated by commas. `3-5,7-9` means ROIs 3, 4, 5,
        7, 8 and 9.
+     * Plain numbers also find prefixed names: with ROIs `D1`…`D9`, `3-5` means `D3`, `D4`,
+       `D5`. An exact name always wins, and a number that fits two prefixes is an error.
      * Leave the field empty to use every checked ROI on its own, as before.
+   * **+ single ROIs** (next to *Stimulus*) adds one condition for each ROI checked in the
+     ROIs & DMD tab, before the ROI sets or the sequence.
      * The ROI cell of the condition table also accepts a typed set. Sets are written in a
        short form (`9,8,7` → `7-9`), and a set with unknown ROIs is shown in red.
 5. **RUN** needs the LED and DMD connected. It asks for confirmation if either one is simulated.

@@ -279,6 +279,7 @@ class ExperimentPanel(QWidget):
             "ROI sets, separated by ';'. Each set is one condition's ROI: its ROIs are "
             "stimulated together (masks OR'ed).\nWithin a set: names or ranges, separated "
             "by commas: 3-5,7-9 = ROIs 3, 4, 5, 7, 8, 9.\n"
+            "Numbers find prefixed names too: 3-5 = D3, D4, D5.\n"
             "Empty: every checked ROI on its own.")
         self.gen_groups.textChanged.connect(self.rois_updated)
         self.gen_mode = QComboBox()
@@ -287,8 +288,16 @@ class ExperimentPanel(QWidget):
         self.gen_mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLength)
         self.gen_mode.setMinimumContentsLength(14)
         self.gen_mode.currentIndexChanged.connect(self._mode_changed)
+        self.gen_singles = QCheckBox("+ single ROIs")
+        self.gen_singles.setChecked(self.s.gen_singles)
+        self.gen_singles.setToolTip("Also make one condition for each ROI checked in the "
+                                    "ROIs/DMD tab on its own, before the stimuli above")
+        self.gen_singles.toggled.connect(self.rois_updated)
+        mh = QHBoxLayout()
+        mh.addWidget(self.gen_mode, 1)
+        mh.addWidget(self.gen_singles)
         grid.addWidget(QLabel("Stimulus"), r, 0, 1, 2)
-        grid.addWidget(self.gen_mode, r, 2)
+        grid.addLayout(mh, r, 2)
         r += 1
         self.groups_lbl = QLabel("ROI sets")
         grid.addWidget(self.groups_lbl, r, 0, 1, 2)
@@ -526,6 +535,21 @@ class ExperimentPanel(QWidget):
                     raise ValueError(f"ROI set '{part.strip()}': {exc}") from None
         return out
 
+    def stimuli(self) -> list:
+        """Everything to generate conditions for: the single checked ROIs (if the box is
+        ticked) and then the selected stimulus. Raises ValueError."""
+        main = (self.sequence_stimuli() if self.gen_mode.currentIndex() == 1
+                else self.roi_sets())
+        if not self.gen_singles.isChecked():
+            return main
+        singles = [n for n in self.roi_provider.checked_names() if n not in main]
+        return singles + main
+
+    def _singles_note(self) -> str:
+        if not self.gen_singles.isChecked():
+            return ""
+        return f" + {len(self.roi_provider.checked_names())} single ROI(s)"
+
     def rois_updated(self):
         if not hasattr(self, "gen_mode"):
             return
@@ -535,7 +559,8 @@ class ExperimentPanel(QWidget):
                 self.gen_roi_lbl.setStyleSheet("")
                 self.gen_roi_lbl.setText(f"{len(st)} stimulus/stimuli: "
                                          + "; ".join(c.label() for c in st[:6])
-                                         + ("…" if len(st) > 6 else ""))
+                                         + ("…" if len(st) > 6 else "")
+                                         + self._singles_note())
             except ValueError as exc:
                 self.gen_roi_lbl.setStyleSheet("color:#c0392b")
                 self.gen_roi_lbl.setText(str(exc))
@@ -550,7 +575,8 @@ class ExperimentPanel(QWidget):
             try:
                 sets = self.roi_sets()
                 self.gen_roi_lbl.setStyleSheet("")
-                self.gen_roi_lbl.setText(f"{len(sets)} ROI set(s): " + "; ".join(sets))
+                self.gen_roi_lbl.setText(f"{len(sets)} ROI set(s): " + "; ".join(sets)
+                                         + self._singles_note())
             except ValueError as exc:
                 self.gen_roi_lbl.setStyleSheet("color:#c0392b")
                 self.gen_roi_lbl.setText(str(exc))
@@ -574,8 +600,7 @@ class ExperimentPanel(QWidget):
 
     def generate(self, replace=True):
         try:
-            rois = (self.sequence_stimuli() if self.gen_mode.currentIndex() == 1
-                    else self.roi_sets())
+            rois = self.stimuli()
         except ValueError as exc:
             QMessageBox.warning(self, "Generate", str(exc))
             return
@@ -584,6 +609,7 @@ class ExperimentPanel(QWidget):
                                     "tab, or type ROI sets.")
             return
         self.s.gen_roi_groups = self.gen_groups.text().strip()
+        self.s.gen_singles = self.gen_singles.isChecked()
         powers = {}
         for nm in self.available_nm():
             if self.led_use[nm].isChecked():

@@ -257,6 +257,8 @@ def roi_mask(roi: ROI, width: int, height: int, transform=None) -> np.ndarray:
 # A condition can stimulate several ROIs at once (their masks OR'ed). It names them with
 # a set spec: "3-5,7-9" = ROIs 3, 4, 5, 7, 8, 9. Tokens are separated by commas; a token
 # is an ROI name, or a range a-b of numbered names (also with a prefix: D1-D4 or D1-4).
+# Bare numbers also find prefixed names: with ROIs D1..D9, "3-5,7" = D3, D4, D5, D7
+# (an exact name always wins; a number that fits several prefixes is an error).
 _NUM_NAME = re.compile(r"^(\D*?)(\d+)$")
 _RANGE = re.compile(r"^(\D*?)(\d+)\s*-\s*(\D*?)(\d+)$")
 
@@ -266,6 +268,11 @@ def parse_roi_set(spec: str, names) -> list[str]:
     ROIs or bad ranges. `names`: the ROI names that exist."""
     names = list(names)
     known = set(names)
+    prefixes = []                       # prefixes of numbered names ("D" for D1, D2, ...)
+    for n in names:
+        m = _NUM_NAME.match(n)
+        if m and m.group(1) and m.group(1) not in prefixes:
+            prefixes.append(m.group(1))
     out: list[str] = []
     for tok in str(spec).split(","):
         tok = tok.strip()
@@ -274,26 +281,54 @@ def parse_roi_set(spec: str, names) -> list[str]:
         if tok in known:
             members = [tok]
         else:
-            m = _RANGE.match(tok)
-            if not m or (m.group(3) and m.group(3) != m.group(1)):
-                raise ValueError(f"Unknown ROI '{tok}'")
-            pre, a, b = m.group(1), int(m.group(2)), int(m.group(4))
-            if b < a:
-                raise ValueError(f"Range '{tok}' runs backwards")
-            if b - a > 100_000:
-                raise ValueError(f"Range '{tok}' is too long")
-            members, missing = [], []
-            for i in range(a, b + 1):
-                cands = [f"{pre}{i}", f"{pre}{i:0{len(m.group(2))}d}"]
-                hit = next((c for c in cands if c in known), None)
-                (members if hit else missing).append(hit or cands[0])
-            if missing:
-                raise ValueError(f"Range '{tok}': no ROI " + ", ".join(missing[:10])
-                                 + ("…" if len(missing) > 10 else ""))
+            members = _range_members(tok, known, prefixes)
         out.extend(n for n in members if n not in out)
     if not out:
         raise ValueError("No ROIs given")
     return out
+
+
+def _range_members(tok, known, prefixes) -> list[str]:
+    """Names in a number / range token ("4", "3-5", "D3-5", "D3-D5")."""
+    m = _RANGE.match(tok)
+    if m:
+        if m.group(3) and m.group(3) != m.group(1):
+            raise ValueError(f"Unknown ROI '{tok}'")
+        pre, a, b, width = m.group(1), int(m.group(2)), int(m.group(4)), len(m.group(2))
+    else:
+        m = _NUM_NAME.match(tok)
+        if not m:
+            raise ValueError(f"Unknown ROI '{tok}'")
+        pre, a, width = m.group(1), int(m.group(2)), len(m.group(2))
+        b = a
+    if b < a:
+        raise ValueError(f"Range '{tok}' runs backwards")
+    if b - a > 100_000:
+        raise ValueError(f"Range '{tok}' is too long")
+
+    def lookup(p):
+        members, missing = [], []
+        for i in range(a, b + 1):
+            cands = [f"{p}{i}", f"{p}{i:0{width}d}"]
+            hit = next((c for c in cands if c in known), None)
+            (members if hit else missing).append(hit or cands[0])
+        return members, missing
+
+    members, missing = lookup(pre)
+    if missing and not pre:
+        # bare numbers: try the prefixes of the numbered ROIs (D3 for "3")
+        fits = [(p, mem) for p in prefixes for mem, miss in [lookup(p)] if not miss]
+        if len(fits) == 1:
+            return fits[0][1]
+        if len(fits) > 1:
+            raise ValueError(f"'{tok}' is ambiguous: " + " or ".join(
+                f"{p}{tok}" for p, _ in fits) + " (write the prefix)")
+    if missing:
+        if a == b:
+            raise ValueError(f"Unknown ROI '{tok}'")
+        raise ValueError(f"Range '{tok}': no ROI " + ", ".join(missing[:10])
+                         + ("…" if len(missing) > 10 else ""))
+    return members
 
 
 def format_roi_set(members) -> str:
