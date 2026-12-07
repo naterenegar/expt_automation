@@ -4,8 +4,8 @@ Mouse (waveform area):
   * drag a pulse or track: moves the track's pulses in time; Shift/Ctrl+click selects
     several tracks, which then move together
   * drag a pulse edge: changes that edge (the cursor turns into ↔)
-  * an empty track shows + under the mouse: click to add a pulse there
-  * double-click a dark stretch of a track: add another pulse
+  * a dark stretch of a track shows + under the mouse: click to add a pulse there
+    (Shift/Ctrl+click selects the track instead)
   * right-click: menu (constrain an edge, delete a pulse / track, ...)
   * wheel: zoom time · Shift+wheel: scroll time · right/middle-drag: pan
 Edges either coincide or are at least the minimum dT apart; stretches shorter than
@@ -17,7 +17,7 @@ import json
 import math
 
 import numpy as np
-from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog,
                              QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog,
@@ -211,16 +211,22 @@ class WaveformView(QWidget):
                         qp.setPen(Qt.NoPen)
                         qp.drawPolygon(QPolygonF([QPointF(x, hi - 5), QPointF(x + 4, hi - 1),
                                                   QPointF(x, hi + 3), QPointF(x - 4, hi - 1)]))
-            # empty track under the mouse: "+" and a ghost pulse
-            if not tr.pulses and self._hover and self.row_of(self._hover[1]) == i \
-                    and self._hover[0] > LABEL_W and not self.locked:
-                x = self._hover[0]
+            # dark stretch under the mouse: "+" and a ghost of the new pulse
+            slot = None
+            if self._hover and self.row_of(self._hover[1]) == i and self._drag is None \
+                    and self._hover[0] > LABEL_W and not self.locked \
+                    and self._pick is None:
+                h = self.hit(QPointF(*self._hover))
+                if h and h[0] == "track":
+                    slot = self.slot_for(tr, self.t_of(self._hover[0]))
+            if slot is not None:
+                xa = self.x_of(slot[0])
                 ghost = QPen(col, 1.2, Qt.DashLine)
                 qp.setPen(ghost)
                 qp.setBrush(Qt.NoBrush)
-                qp.drawRect(QRectF(x, hi, self.new_width * self.k, lo - hi))
+                qp.drawRect(QRectF(xa, hi, slot[1] * self.k, lo - hi))
                 qp.setPen(QPen(QColor("white"), 2))
-                c = QPointF(x - 10, (hi + lo) / 2)
+                c = QPointF(self._hover[0], (hi + lo) / 2)
                 qp.drawLine(c + QPointF(-5, 0), c + QPointF(5, 0))
                 qp.drawLine(c + QPointF(0, -5), c + QPointF(0, 5))
             qp.setClipping(False)
@@ -278,12 +284,33 @@ class WaveformView(QWidget):
             self.edited.emit(before)
         self.update()
 
+    def slot_for(self, tr, t):
+        """(start, width) of a new pulse on track tr near time t, inside the dark stretch
+        under t and at least min dT from the track's other pulses; None if it can't fit."""
+        md = self.min_dt
+        lo, hi = -math.inf, math.inf
+        for p in tr.pulses:
+            if p.start - 1e-9 <= t <= p.end + 1e-9:
+                return None
+            if p.end < t:
+                lo = max(lo, p.end + md)
+            else:
+                hi = min(hi, p.start - md)
+        if hi - lo < md - 1e-9:
+            return None
+        w = min(max(self.new_width, md), hi - lo)
+        start = min(max(self.snap(t), lo), hi - w)
+        shifted = start + legal_shift([start, start + w], self.seq.edge_times(), 0.0, md)
+        if lo - 1e-9 <= shifted and shifted + w <= hi + 1e-9:
+            start = shifted
+        return start, w
+
     def add_pulse_at(self, tr, t):
+        slot = self.slot_for(tr, t)
+        if slot is None:
+            return
         before = self._begin()
-        start = self.snap(t)
-        fixed = self.seq.edge_times()
-        start += legal_shift([start, start + self.new_width], fixed, 0.0, self.min_dt)
-        p = self.seq.add_pulse(tr.id, start, max(self.new_width, self.min_dt))
+        p = self.seq.add_pulse(tr.id, *slot)
         self.sel_pulse = p.id
         self.selected = [tr.id]
         self._commit(before)
@@ -347,7 +374,9 @@ class WaveformView(QWidget):
         kind, tr, p, edge = h
         mods = ev.modifiers()
         multi = bool(mods & (Qt.ShiftModifier | Qt.ControlModifier))
-        if kind == "label" or kind in ("pulse", "track") and (tr.pulses or self.locked):
+        add = kind == "track" and not multi and not self.locked \
+            and self.slot_for(tr, self.t_of(ev.x())) is not None
+        if kind == "label" or kind == "pulse" or kind == "track" and not add:
             if multi:
                 if tr.id in self.selected:
                     self.selected.remove(tr.id)
@@ -374,13 +403,8 @@ class WaveformView(QWidget):
             self._drag = {"kind": "edge", "before": self._begin(), "edge": (p.id, edge),
                           "x": ev.x()}
             return
-        if kind == "track" and not tr.pulses:       # the "+" on an empty track
+        if add:                                     # the "+" on a dark stretch
             self.add_pulse_at(tr, self.t_of(ev.x()))
-
-    def mouseDoubleClickEvent(self, ev):
-        h = self.hit(ev.pos())
-        if h and h[0] == "track" and not self.locked and ev.button() == Qt.LeftButton:
-            self.add_pulse_at(h[1], self.t_of(ev.x()))
 
     def mouseMoveEvent(self, ev):
         self._hover = (ev.x(), ev.y())
@@ -529,7 +553,9 @@ class SequencePanel(QWidget):
         if not self.sequences:
             self.sequences["seq1"] = Sequence("seq1")
         self._undo: list[tuple[str, dict]] = []
-        self.locked = False
+        self.locked = False             # the shown sequence is used by the running experiment
+        self._running = False
+        self._run_seqs: set = set()     # sequences the running experiment plays
         self._build()
         self._fill_combo(next(iter(self.sequences)))
         self.mgr.state_changed.connect(lambda n: n == "dmd" and self._update_min_dt())
@@ -544,12 +570,15 @@ class SequencePanel(QWidget):
         self.combo.setMinimumContentsLength(12)
         self.combo.currentTextChanged.connect(self._select)
         h.addWidget(self.combo, 1)
+        self.lock_btns = []
         for text, fn in (("New", self.new_seq), ("Duplicate", self.dup_seq),
                          ("Rename", self.rename_seq), ("Delete", self.delete_seq),
                          ("Import…", self.import_seq), ("Export…", self.export_seq)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             h.addWidget(b)
+            if text in ("Rename", "Delete"):
+                self.lock_btns.append(b)
         root.addLayout(h)
 
         g = QGridLayout()
@@ -557,10 +586,10 @@ class SequencePanel(QWidget):
         self.track_roi.setEditable(True)
         self.track_roi.setMinimumContentsLength(8)
         self.track_roi.setToolTip("An ROI, or an ROI set (3-5,7) shown together on one track")
-        add = QPushButton("Add track")
+        add = self.add_btn = QPushButton("Add track")
         add.clicked.connect(self.add_track)
         self.track_roi.lineEdit().returnPressed.connect(self.add_track)
-        rm = QPushButton("Remove tracks")
+        rm = self.rm_btn = QPushButton("Remove tracks")
         rm.setToolTip("Remove the selected tracks")
         rm.clicked.connect(self.remove_tracks)
         fit = QPushButton("Fit")
@@ -653,8 +682,8 @@ class SequencePanel(QWidget):
 
     def _default_hint(self):
         return ("Drag a pulse to move its track (Shift/Ctrl+click: several tracks) · drag an "
-                "edge to change it · click + on an empty track to add a pulse, double-click "
-                "for more · right-click for constraints · wheel zooms, Shift+wheel scrolls")
+                "edge to change it · click + on any dark stretch of a track to add a pulse · "
+                "right-click for constraints · wheel zooms, Shift+wheel scrolls")
 
     # ------------------------------------------------------------ helpers
     @property
@@ -702,7 +731,7 @@ class SequencePanel(QWidget):
     def _select(self, name):
         if name in self.sequences:
             self.view.set_sequence(self.sequences[name])
-            self._refresh()
+            self._apply_lock()
 
     def rois_updated(self):
         cur = self.track_roi.currentText()
@@ -827,7 +856,7 @@ class SequencePanel(QWidget):
 
     def _remove_selected_constraint(self):
         rows = sorted({i.row() for i in self.ctable.selectedIndexes()})
-        if not rows:
+        if not rows or self.locked:
             return
         before = self.seq.to_dict()
         for r in rows:
@@ -836,9 +865,22 @@ class SequencePanel(QWidget):
         self._refresh()
 
     # ------------------------------------------------------------ actions
+    def same_track(self, spec):
+        """The track that already shows exactly these ROIs, or None. Sets that only
+        partly overlap are fine."""
+        names = list(self.rp.rois)
+
+        def members(s):
+            try:
+                return frozenset(parse_roi_set(s, names))
+            except ValueError:
+                return frozenset([s.strip()])
+        want = members(spec)
+        return next((t for t in self.seq.tracks if members(t.roi) == want), None)
+
     def add_track(self):
         spec = self.track_roi.currentText().strip()
-        if not spec:
+        if not spec or self.locked:
             return
         try:
             spec = format_roi_set(parse_roi_set(spec, list(self.rp.rois)))
@@ -846,6 +888,12 @@ class SequencePanel(QWidget):
             if QMessageBox.question(self, "Add track", f"{exc}.\nAdd it anyway?") \
                     != QMessageBox.Yes:
                 return
+        twin = self.same_track(spec)
+        if twin is not None:
+            QMessageBox.information(
+                self, "Add track", f"ROI {spec} already has a track (ROI {twin.roi}). Add "
+                "more pulses to it instead: click + on a dark stretch of that track.")
+            return
         before = self.seq.to_dict()
         self.seq.add_track(spec)
         self.view._commit(before)
@@ -853,7 +901,7 @@ class SequencePanel(QWidget):
         self._refresh()
 
     def remove_tracks(self):
-        if not self.view.selected:
+        if not self.view.selected or self.locked:
             return
         before = self.seq.to_dict()
         for tid in list(self.view.selected):
@@ -863,7 +911,7 @@ class SequencePanel(QWidget):
         self._refresh()
 
     def undo(self):
-        if not self._undo or self.locked:
+        if not self._undo or self.locked or self._undo[-1][0] in self._locked_names():
             return
         name, d = self._undo.pop()
         if name in self.sequences:
@@ -928,6 +976,8 @@ class SequencePanel(QWidget):
             self._fill_combo(name)
 
     def rename_seq(self):
+        if self.locked:
+            return
         old = self.seq.name
         name = self._ask_name("Rename sequence", old)
         if name:
@@ -938,6 +988,8 @@ class SequencePanel(QWidget):
             self._fill_combo(name)
 
     def delete_seq(self):
+        if self.locked:
+            return
         if QMessageBox.question(self, "Delete", f"Delete sequence {self.seq.name}?") \
                 != QMessageBox.Yes:
             return
@@ -971,10 +1023,21 @@ class SequencePanel(QWidget):
         self._save()
         self._fill_combo(name)
 
-    def set_locked(self, locked):
-        self.locked = locked
-        self.view.locked = locked
+    def set_locked(self, running, names=()):
+        """During a run, the sequences it plays (names) can't be edited; the others can.
+        The DMD and the run's settings (Play, overlap, minimum dT) are locked throughout."""
+        self._running, self._run_seqs = bool(running), set(names) if running else set()
         for w in (self.play_btn, self.overlap_chk, self.min_spin):
+            w.setEnabled(not running)
+        self._apply_lock()
+
+    def _locked_names(self):
+        return self._run_seqs if self._running else set()
+
+    def _apply_lock(self):
+        locked = self.seq is not None and self.seq.name in self._locked_names()
+        self.locked = self.view.locked = locked
+        for w in [self.add_btn, self.rm_btn] + self.lock_btns:
             w.setEnabled(not locked)
         self._refresh()
 

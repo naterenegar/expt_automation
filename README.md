@@ -287,14 +287,15 @@ the tracks that are high.
 
 | Action | How |
 |---|---|
-| Add a track | type an ROI or ROI set (`3-5`) next to *ROI*, then **Add track** |
-| Add a pulse | hover over an empty track (a **+** and a ghost pulse appear) and click; double-click a dark stretch of a track for another pulse. *New pulse* sets the width. |
+| Add a track | type an ROI or ROI set (`3-5`) next to *ROI*, then **Add track**. Each ROI or set gets one track: a set with exactly the same ROIs as an existing track is refused (sets that only partly overlap are fine). |
+| Add a pulse | hover over any dark stretch of a track (a **+** and a ghost pulse appear) and click. A track can have any number of pulses; a new one keeps at least the minimum dT from the track's other pulses and shrinks to fit a short gap. *New pulse* sets the width. |
 | Move in time | drag a pulse (or a dark part of its track): the whole track moves |
 | Move several tracks | Shift/Ctrl+click tracks (or their names) to select them, then drag one |
 | Change timing | drag a pulse's rising or falling edge (the cursor shows ↔), or type start and width under *Selected pulse* |
 | Delete | select a pulse and press Delete, or use the right-click menu |
 | View | wheel zooms, Shift+wheel scrolls, right/middle-drag pans, **Fit** |
 | Undo | **Undo** or Ctrl+Z |
+| During a run | the sequences the run plays are locked; other sequences can still be edited. *Play on DMD*, overlap mode and the minimum dT are locked for the whole run. |
 
 Edges snap to nearby edges and to a grid that follows the zoom.
 

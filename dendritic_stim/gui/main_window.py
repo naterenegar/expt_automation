@@ -182,7 +182,8 @@ class MainWindow(QMainWindow):
 
     def _running(self, running):
         self.dmd_panel.set_locked(running)
-        self.seq_panel.set_locked(running)
+        self.seq_panel.set_locked(running, {c.seq for c in self.exp_panel.model.conds
+                                            if c.seq})
         self.cal_panel.set_locked(running)
         self.hw_panel.set_busy(running)
         self.status_panel.set_locked(running)
