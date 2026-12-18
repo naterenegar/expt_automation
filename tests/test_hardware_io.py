@@ -20,8 +20,8 @@ if not hasattr(os, "openpty"):
 
 from fake_serial_devices import FakePE800, FakePrior  # noqa: E402
 
-from dendritic_stim.hardware.coolled import CoolLED  # noqa: E402
-from dendritic_stim.hardware.prior import PriorStage  # noqa: E402
+from expt_automation.hardware.coolled import CoolLED  # noqa: E402
+from expt_automation.hardware.prior import PriorStage  # noqa: E402
 
 
 def timed(fn, n=1):
@@ -91,8 +91,8 @@ def test_device_manager_threads_and_partial_simulation(stage):
     from PyQt5.QtCore import QEventLoop, QTimer
     from PyQt5.QtWidgets import QApplication
 
-    from dendritic_stim.config import Settings
-    from dendritic_stim.devices import DeviceManager
+    from expt_automation.config import Settings
+    from expt_automation.devices import DeviceManager
 
     _dev, fake = stage
     _dev.port.close()                      # free the pty for the manager's driver
@@ -129,7 +129,7 @@ def test_device_manager_threads_and_partial_simulation(stage):
 
 def test_failed_connect_releases_port():
     import tty
-    from dendritic_stim.hardware.serial_port import DeviceError
+    from expt_automation.hardware.serial_port import DeviceError
     m, sl = os.openpty()
     tty.setraw(sl)
     silent = os.ttyname(sl)        # port exists but nothing answers
@@ -175,7 +175,7 @@ def test_zero_sets_controller_position():
 
 
 def test_step_ok_tolerance():
-    from dendritic_stim.gui.stage_panel import step_ok
+    from expt_automation.gui.stage_panel import step_ok
     u = 168.44 / 8377                       # fine focus drive, ~0.02 µm / step
     assert step_ok(0.25 / u, 12, u)         # rounded to whole steps: fine
     assert not step_ok(0.25, 1, 1.0)        # coarse drive turned 0.25 µm into 1 µm

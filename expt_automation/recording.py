@@ -1,6 +1,6 @@
 """Recording control: one ephys recording per condition, plus a metadata file.
 
-The experiment runner calls these hooks (see experiment.py):
+An experiment module's runner calls these hooks (e.g. experiments/dendritic):
     check_ready()                         before a run (GUI thread)
     start_run(run_id, conditions, info)   once, before the first condition
     start_condition(index, cond, info)    -> start recording; the runner then waits pre_s
@@ -8,10 +8,13 @@ The experiment runner calls these hooks (see experiment.py):
     end_run(completed)                    always (also on abort / error)
 
 SshRecording starts the recording script on the ephys PC with a file name built from the
-condition (Settings.ephys_filename) and writes <run_id>_recordings.json, which maps each
-recording file name to its metadata (condition, ROI, timing, pulse times, ...). The
-file goes to the local log folder after every condition, and to the ephys PC too if
-Settings.ephys_remote_meta_dir is set.
+condition and writes <run_id>_recordings.json, which maps each recording file name to its
+metadata (condition, timing, pulse times, ...). The file goes to the local log folder
+after every condition, and to the ephys PC too if Settings.ephys_remote_meta_dir is set.
+
+What a "condition" is depends on the experiment, so the file names come from a Naming
+that the active experiment module supplies (its fields, its template, and the metadata
+of a condition). The core only provides the generic fields and the path cleaning.
 """
 from __future__ import annotations
 
@@ -23,10 +26,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-LOG_DIR = Path.home() / ".dendritic_stim" / "logs"
-FILENAME_FIELDS = ("run_id", "date", "time", "index", "roi", "nm", "power", "trials",
-                   "pulse", "pulse_ms", "channel", "rep", "seq")
-META_FORMAT = "dendritic_stim recordings v1"
+from .config import LOG_DIR
+
+BASE_FIELDS = ("run_id", "date", "time", "index", "rep")
+META_FORMAT = "dendritic_stim recordings v1"      # unchanged, for analysis scripts
 
 
 class RecordingControl:
@@ -57,45 +60,54 @@ class RecordingControl:
         pass
 
 
-def _safe(text: str) -> str:
+def safe_part(text: str) -> str:
+    """One file-name part: anything but letters, digits and . _ , - becomes '-'."""
     return re.sub(r"[^A-Za-z0-9._,-]+", "-", str(text)).strip("-.,") or "x"
 
 
-_LETTER_NUM = re.compile(r"^[A-Za-z]+(\d+(?:-\d+)?)$")
-
-
-def roi_field(roi) -> str:
-    """{roi} in file names: letter prefixes of numbered ROIs are dropped and commas of an
-    ROI set are written as 'n' ("D3-5,D7-9" -> "3-5n7-9", "D12" -> "12")."""
-    parts = [_LETTER_NUM.sub(r"\1", t.strip()) for t in str(roi).split(",")]
-    return _safe("n".join(parts))
-
-
-def _num(v: float) -> str:
+def num_str(v: float) -> str:
     """5 -> '5', 2.5 -> '2p5' (no dots inside file names)."""
     v = float(v)
     return str(int(v)) if v.is_integer() else f"{v:g}".replace(".", "p")
 
 
-def filename_fields(run_id, index, cond, channel="", now=None, pulse_ms=0.0,
-                    rep=1) -> dict:
-    now = now or datetime.now()
-    return {"run_id": run_id, "date": f"{now:%Y%m%d}", "time": f"{now:%H%M%S}",
-            "index": index, "roi": roi_field(cond.roi), "nm": cond.wavelength,
-            "power": _num(cond.power), "trials": cond.ntrials,
-            "pulse": f"{_num(pulse_ms)}ms", "pulse_ms": _num(pulse_ms),
-            "channel": channel, "rep": rep, "seq": seq_field(cond)}
+class Naming:
+    """How an experiment names its recordings. Experiment modules subclass this.
 
+    fields      the {fields} a template may use (BASE_FIELDS plus the module's own)
+    template()  the current template; set_template(t) stores a new one
+    fields_for(run_id, index, cond, info, now) -> {field: value} for one condition
+    describe(cond) -> metadata of a condition for the recordings file
+    example()   field values for the template preview on the Hardware tab
+    """
 
-def seq_field(cond) -> str:
-    """'_seq-NAME_dt10ms' for a sequence condition, '' otherwise (so a template can put
-    {seq} right after another field)."""
-    name = getattr(cond, "seq", "")
-    if not name:
-        return ""
-    from .sequence import sweep_label
-    sw = sweep_label(getattr(cond, "sweep", {}) or {})
-    return f"_seq-{_safe(name)}" + (f"_{sw}" if sw else "")
+    fields: tuple = BASE_FIELDS
+    help = ""                     # extra tooltip text for the Hardware tab's file name
+    default_template = "{date}_{time}_c{index:03d}"
+
+    def __init__(self):
+        self._template = self.default_template
+
+    def template(self) -> str:
+        return self._template
+
+    def set_template(self, template: str) -> None:
+        self._template = template
+
+    @staticmethod
+    def base_fields(run_id, index, rep=1, now=None) -> dict:
+        now = now or datetime.now()
+        return {"run_id": run_id, "date": f"{now:%Y%m%d}", "time": f"{now:%H%M%S}",
+                "index": index, "rep": rep}
+
+    def fields_for(self, run_id, index, cond, info=None, now=None) -> dict:
+        return self.base_fields(run_id, index, (info or {}).get("repetition", 1), now)
+
+    def describe(self, cond) -> dict:
+        return {}
+
+    def example(self) -> dict:
+        return self.base_fields("run_20260101_120000", 3, 1, datetime(2026, 1, 1, 12, 0, 5))
 
 
 def repetition_suffix(template: str, rep: int, reps: int) -> str:
@@ -109,7 +121,7 @@ def make_filename(template: str, fields: dict) -> str:
         name = template.format(**fields)
     except (KeyError, IndexError, ValueError) as exc:
         raise ValueError(f"Bad recording file name template {template!r}: {exc}. "
-                         f"Fields: {', '.join('{' + f + '}' for f in FILENAME_FIELDS)}") \
+                         f"Fields: {', '.join('{' + f + '}' for f in fields)}") \
             from None
     return safe_path(name)
 
@@ -123,23 +135,20 @@ def safe_path(path: str) -> str:
         prefix, path = "~/", path[2:]
     elif path.startswith("/"):
         prefix = "/"
-    parts = [_safe(c) for c in path.split("/") if c.strip() not in ("", ".", "..")]
+    parts = [safe_part(c) for c in path.split("/") if c.strip() not in ("", ".", "..")]
     if not parts:
         raise ValueError(f"Empty recording file name: {path!r}")
     return prefix + "/".join(parts)
 
 
-def check_template(template: str) -> str:
+def check_template(template: str, naming: Naming | None = None) -> str:
     """Example file name for the template; raises ValueError if it can't be filled."""
+    naming = naming or Naming()
     for _, field, _, _ in string.Formatter().parse(template):
-        if field is not None and field.split(".")[0].split("[")[0] not in FILENAME_FIELDS:
+        if field is not None and field.split(".")[0].split("[")[0] not in naming.fields:
             raise ValueError(f"Unknown field {{{field}}} in the file name. "
-                             f"Fields: {', '.join('{' + f + '}' for f in FILENAME_FIELDS)}")
-
-    class _C:
-        roi, wavelength, power, ntrials = "3-5,7-9", 470, 2.5, 20
-    return make_filename(template, filename_fields("run_20260101_120000", 3, _C, "D",
-                                                   datetime(2026, 1, 1, 12, 0, 5), 10))
+                             f"Fields: {', '.join('{' + f + '}' for f in naming.fields)}")
+    return make_filename(template, naming.example())
 
 
 def _write_json_atomic(path: Path, data) -> None:
@@ -154,8 +163,10 @@ class SshRecording(RecordingControl):
 
     name = "ssh"
 
-    def __init__(self, settings, manager, context=None, log_dir: Path = LOG_DIR):
+    def __init__(self, settings, manager, context=None, log_dir: Path = LOG_DIR,
+                 naming: Naming | None = None):
         self.s, self.mgr = settings, manager
+        self.naming = naming or Naming()          # set by the active experiment module
         self.context = context or (lambda: {})   # run-level extras (stage, calibration)
         self.log_dir = Path(log_dir)
         self._log = lambda msg: None
@@ -189,7 +200,7 @@ class SshRecording(RecordingControl):
     def check_ready(self):
         self.hard_error = False                  # True: the run must not start
         try:
-            check_template(self.s.ephys_filename)
+            check_template(self.naming.template(), self.naming)
             if "{filename}" not in self.s.ephys_command:
                 raise ValueError("The recording command (Hardware tab) has no {filename}")
         except ValueError as exc:
@@ -216,10 +227,11 @@ class SshRecording(RecordingControl):
         self.doc = {
             "format": META_FORMAT,
             "run_id": run_id,
+            "experiment": getattr(self.naming, "experiment", ""),
             "created": datetime.now().isoformat(timespec="seconds"),
             "ephys_host": "simulated" if sim else self.rig.description,
             "recording_command": self.s.ephys_command,
-            "filename_template": self.s.ephys_filename,
+            "filename_template": self.naming.template(),
             "pre_s": self.s.ephys_pre_s,
             "post_s": self.s.ephys_post_s,
             "run": {**(info or {}), **self._context()},
@@ -238,24 +250,17 @@ class SshRecording(RecordingControl):
         if self.rig is None:
             return
         info = info or {}
-        tpl = self.s.ephys_filename
+        tpl = self.naming.template()
         rep, reps = info.get("repetition", 1), info.get("repetitions", 1)
-        # sequence conditions: {pulse} is the sequence length
-        pulse_ms = (info["sequence"]["duration_ms"] if info.get("sequence")
-                    else info.get("timing", {}).get("pulse_ms", 0))
-        name = make_filename(tpl, filename_fields(
-            self.doc["run_id"], index + 1, condition, info.get("led_channel", ""),
-            pulse_ms=pulse_ms, rep=rep))
+        name = make_filename(tpl, self.naming.fields_for(self.doc["run_id"], index + 1,
+                                                         condition, info))
         name += repetition_suffix(tpl, rep, reps)
         base, k = name, 2
         while name in self.doc["recordings"]:     # the template doesn't tell them apart
             name, k = f"{base}_dup{k}", k + 1
         entry = {
             "condition_index": index + 1,
-            "roi": condition.roi,
-            "wavelength_nm": condition.wavelength,
-            "power_percent": condition.power,
-            "ntrials": condition.ntrials,
+            **self.naming.describe(condition),
             **{k: v for k, v in info.items() if k != "pulse_unix"},
             "command": self.rig.command_for(name),
             "status": "starting",

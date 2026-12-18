@@ -24,12 +24,12 @@ from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialo
                              QLabel, QMenu, QMessageBox, QPushButton, QShortcut, QSplitter,
                              QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..hardware.mosaic import FRAME_MEMORY_LIMIT, SequenceEvent
-from ..roi import format_roi_set, parse_roi_set
+from expt_automation.hardware.mosaic import FRAME_MEMORY_LIMIT, SequenceEvent
+from expt_automation.roi import format_roi_set, parse_roi_set
 from ..sequence import (FALL, RISE, ConstraintError, Sequence, compile_sequences,
                         legal_shift)
-from .common import dspin
-from .dmd_panel import roi_color
+from expt_automation.gui.common import dspin
+from expt_automation.gui.dmd_panel import roi_color
 
 LABEL_W, RULER_H, ROW_H, PAD = 130, 26, 38, 8
 EDGE_PX = 5          # how close to an edge counts as "on the edge"

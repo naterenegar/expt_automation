@@ -12,13 +12,13 @@ from pathlib import Path
 
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from .hardware.mosaic import FRAME_MEMORY_LIMIT, SequenceEvent
-from .hardware.coolled import lines_by_wavelength
-from .recording import RecordingControl
-from .roi import ROI, format_roi_set, parse_roi_set, set_mask
+from expt_automation.hardware.mosaic import FRAME_MEMORY_LIMIT, SequenceEvent
+from expt_automation.hardware.coolled import lines_by_wavelength
+from expt_automation.recording import RecordingControl
+from expt_automation.roi import ROI, format_roi_set, parse_roi_set, set_mask
 from .sequence import Sequence, compile_sequences
 
-LOG_DIR = Path.home() / ".dendritic_stim" / "logs"
+from expt_automation.config import LOG_DIR  # noqa: E402  (run logs: ~/.expt_automation/logs)
 
 
 @dataclass

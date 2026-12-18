@@ -13,10 +13,21 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from dendritic_stim.config import Settings  # noqa: E402
-from dendritic_stim.experiment import Condition  # noqa: E402
-from dendritic_stim.recording import (SshRecording, check_template,  # noqa: E402
-                                      filename_fields, make_filename)
+from expt_automation.config import Settings  # noqa: E402
+from expt_automation.experiments.dendritic.experiment import Condition  # noqa: E402
+from expt_automation.experiments.base import ScopedSettings  # noqa: E402
+from expt_automation.experiments.dendritic.naming import (DendriticNaming,  # noqa: E402
+                                                          filename_fields)
+from expt_automation.experiments.dendritic.settings import DendriticSettings  # noqa: E402
+from expt_automation.recording import SshRecording, check_template, make_filename  # noqa: E402
+
+def _naming(template=None):
+    """The dendritic module's recording names (template set without saving)."""
+    s = ScopedSettings(Settings(), "dendritic", DendriticSettings())
+    if template:
+        s.module.ephys_filename = template
+    return DendriticNaming(s)
+
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 needs_posix = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("setsid"),
@@ -74,22 +85,26 @@ def test_filename_template():
     assert make_filename("{roi}", filename_fields("r", 1, Condition("3-5,7-9", 1, 1, 1))) == "3-5n7-9"
     for roi, want in (("D3-5,D7-9", "3-5n7-9"), ("D12", "12"), ("x,5b,D2", "xn5bn2")):
         assert make_filename("{roi}", filename_fields("r", 1, Condition(roi, 1, 1, 1))) == want
-    from dendritic_stim.hardware.ephys import quote_path
+    from expt_automation.hardware.ephys import quote_path
     assert quote_path("~/rec/a b") == "~/'rec/a b'" and quote_path("/d/x") == "/d/x"
-    assert check_template(Settings().ephys_filename) == \
+    n = _naming()
+    assert check_template(n.template(), n) == \
         "20260101_120005_c003_roi-3-5n7-9_470nm_2p5pct_10ms_20x"
     assert make_filename("{pulse}_{pulse_ms}", filename_fields("r", 1, c, pulse_ms=2.5)) == \
         "2p5ms_2p5"
-    from dendritic_stim.recording import repetition_suffix
+    from expt_automation.recording import repetition_suffix
     assert repetition_suffix("x", 2, 3) == "_2" and repetition_suffix("x", 1, 1) == ""
     assert repetition_suffix("x_r{rep}", 2, 3) == ""         # placed by the template
     with pytest.raises(ValueError):
-        check_template("{nope}")
+        check_template("{nope}", n)
+    with pytest.raises(ValueError):       # generic names don't know the module's fields
+        check_template("{roi}")
+    assert check_template("{date}_c{index:03d}") == "20260101_c003"
 
 
 @needs_posix
 def test_ssh_rig_start_stop(rig_settings, tmp_path):
-    from dendritic_stim.hardware.ephys import EphysRig
+    from expt_automation.hardware.ephys import EphysRig
     rig = EphysRig(rig_settings)
     assert rig.description.startswith("ephys-pc")
     (tmp_path / "day1").mkdir()
@@ -110,8 +125,8 @@ def test_ssh_rig_start_stop(rig_settings, tmp_path):
 
 @needs_posix
 def test_ssh_rig_start_failure(rig_settings):
-    from dendritic_stim.hardware.ephys import EphysRig
-    from dendritic_stim.hardware.serial_port import DeviceError
+    from expt_automation.hardware.ephys import EphysRig
+    from expt_automation.hardware.serial_port import DeviceError
     rig_settings.ephys_command = "echo boom; exit 3 # {filename}"
     rig = EphysRig(rig_settings)
     with pytest.raises(DeviceError, match="boom"):
@@ -149,15 +164,15 @@ def _run(runner):
 
 @needs_posix
 def test_run_records_each_condition(rig_settings, tmp_path):
-    from dendritic_stim.experiment import ExperimentRunner, TimingParams, generate_conditions
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.ephys import EphysRig
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.roi import load_rois
+    from expt_automation.experiments.dendritic.experiment import ExperimentRunner, TimingParams, generate_conditions
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.ephys import EphysRig
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.roi import load_rois
 
     rig = EphysRig(rig_settings)
     rec = SshRecording(rig_settings, _Mgr(rig), lambda: {"stage_position_um": [1, 2, 3]},
-                       log_dir=tmp_path / "logs")
+                       log_dir=tmp_path / "logs", naming=_naming())
     led, dmd = SimCoolLED(), SimMosaicDMD()
     lit = []                       # (time, any LED on) to check light vs recording
     orig_on, orig_sel = led.set_on, led.select
@@ -196,15 +211,15 @@ def test_run_records_each_condition(rig_settings, tmp_path):
 
 @needs_posix
 def test_failed_recording_stops_run_before_light(rig_settings, tmp_path):
-    from dendritic_stim.experiment import ExperimentRunner, TimingParams, generate_conditions
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.ephys import EphysRig
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.roi import load_rois
+    from expt_automation.experiments.dendritic.experiment import ExperimentRunner, TimingParams, generate_conditions
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.ephys import EphysRig
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.roi import load_rois
 
     rig = EphysRig(rig_settings)
     rig_settings.ephys_command = "echo no disk; exit 1 # {filename}"
-    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs")
+    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs", naming=_naming())
     led, dmd = SimCoolLED(), SimMosaicDMD()
     fired = []
     orig = dmd.fire_frame
@@ -220,9 +235,9 @@ def test_failed_recording_stops_run_before_light(rig_settings, tmp_path):
 
 
 def test_simulated_rig_writes_metadata(tmp_path):
-    from dendritic_stim.hardware.ephys import SimEphysRig
+    from expt_automation.hardware.ephys import SimEphysRig
     s = Settings()
-    rec = SshRecording(s, _Mgr(SimEphysRig(s), sim=True), log_dir=tmp_path)
+    rec = SshRecording(s, _Mgr(SimEphysRig(s), sim=True), log_dir=tmp_path, naming=_naming())
     assert rec.check_ready()[0]
     rec.start_run("run_1", [])
     c = Condition("3", 555, 10, 5)
@@ -240,15 +255,15 @@ def test_simulated_rig_writes_metadata(tmp_path):
 def test_roi_set_condition(rig_settings, tmp_path):
     """One condition stimulating ROIs 1-2 and 4 together: OR'ed mask, set in the name."""
     import numpy as np
-    from dendritic_stim.experiment import ExperimentRunner, TimingParams
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.ephys import EphysRig
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.roi import load_rois, roi_mask
+    from expt_automation.experiments.dendritic.experiment import ExperimentRunner, TimingParams
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.ephys import EphysRig
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.roi import load_rois, roi_mask
 
     rig = EphysRig(rig_settings)
-    rig_settings.ephys_filename = "c{index}_roi-{roi}"
-    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs")
+    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs",
+                       naming=_naming("c{index}_roi-{roi}"))
     led, dmd = SimCoolLED(), SimMosaicDMD()
     rois = {r.name: r for r in load_rois(EXAMPLES / "dends-v2.rgn")}
     names = list(rois)
@@ -274,7 +289,7 @@ def test_roi_set_condition(rig_settings, tmp_path):
 
 
 def test_repetitions():
-    from dendritic_stim.experiment import repetitions
+    from expt_automation.experiments.dendritic.experiment import repetitions
     a, b = Condition("3-5", 470, 5, 10), Condition("3-5", 470, 10, 10)
     conds = [a, b, Condition("3-5", 470, 5.0, 10), a, Condition("3-5", 470, 5, 20)]
     assert repetitions(conds) == [(1, 3), (1, 1), (2, 3), (3, 3), (1, 1)]
@@ -282,15 +297,15 @@ def test_repetitions():
 
 @needs_posix
 def test_repeated_conditions_get_suffix(rig_settings, tmp_path):
-    from dendritic_stim.experiment import ExperimentRunner, TimingParams
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.ephys import EphysRig
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.roi import load_rois
+    from expt_automation.experiments.dendritic.experiment import ExperimentRunner, TimingParams
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.ephys import EphysRig
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.roi import load_rois
 
     rig = EphysRig(rig_settings)
-    rig_settings.ephys_filename = "roi-{roi}_{nm}nm_{power}pct_{pulse}"
-    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs")
+    rec = SshRecording(rig_settings, _Mgr(rig), log_dir=tmp_path / "logs",
+                       naming=_naming("roi-{roi}_{nm}nm_{power}pct_{pulse}"))
     rois = {r.name: r for r in load_rois(EXAMPLES / "dends-v2.rgn")}
     conds = [Condition("1", 470, 5, 1), Condition("2", 470, 5, 1),
              Condition("1", 470, 5, 1)]

@@ -10,11 +10,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from dendritic_stim.experiment import (Condition, TimingParams, estimate_runtime,  # noqa: E402
+from expt_automation.experiments.dendritic.experiment import (Condition, TimingParams, estimate_runtime,  # noqa: E402
                                        generate_conditions, parse_power_list)
-from dendritic_stim.hardware.coolled import parse_csx  # noqa: E402
-from dendritic_stim.hardware.prior import Frame, PriorStage  # noqa: E402
-from dendritic_stim.roi import load_rois, parse_rgn, rasterize, roi_mask  # noqa: E402
+from expt_automation.hardware.coolled import parse_csx  # noqa: E402
+from expt_automation.hardware.prior import Frame, PriorStage  # noqa: E402
+from expt_automation.roi import load_rois, parse_rgn, rasterize, roi_mask  # noqa: E402
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -131,10 +131,10 @@ def test_full_simulated_run():
     from PyQt5.QtCore import QEventLoop, QTimer
     from PyQt5.QtWidgets import QApplication
 
-    from dendritic_stim.experiment import ExperimentRunner
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.recording import RecordingControl
+    from expt_automation.experiments.dendritic.experiment import ExperimentRunner
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.recording import RecordingControl
 
     class Rec(RecordingControl):
         def __init__(self):
@@ -169,7 +169,7 @@ def test_full_simulated_run():
     assert not any(s.on for s in led.status())
     # 470 nm lives on internal channel A in the (scrambled) simulator
     assert {ch for ch, _ in sent} == {"A"}
-    from dendritic_stim.experiment import LOG_DIR
+    from expt_automation.experiments.dendritic.experiment import LOG_DIR
     log = sorted(LOG_DIR.glob("run_*.csv"))[-1].read_text().splitlines()
     assert log[0].split(",")[5] == "wavelength_nm" and ",470," in log[1]
     # trials are scheduled start-to-start: 4 conds x 2 gaps x 55 ms + small overhead
@@ -177,8 +177,8 @@ def test_full_simulated_run():
 
 
 def test_wavelength_helpers_and_condition_csv(tmp_path):
-    from dendritic_stim.experiment import load_conditions, save_conditions
-    from dendritic_stim.hardware.coolled import (channel_for, lines_by_wavelength,
+    from expt_automation.experiments.dendritic.experiment import load_conditions, save_conditions
+    from expt_automation.hardware.coolled import (channel_for, lines_by_wavelength,
                                                  wavelength_nm)
     wl = {"A": "470", "B": "365nm", "C": "?", "D": "LED635"}
     assert wavelength_nm("365nm") == 365 and wavelength_nm("none") is None
@@ -192,7 +192,7 @@ def test_wavelength_helpers_and_condition_csv(tmp_path):
 
 
 def test_roi_alignment_file_to_camera():
-    from dendritic_stim.roi import Alignment
+    from expt_automation.roi import Alignment
     roi = load_rois(EXAMPLES / "dends-v2.rgn")[1]
     raw = roi.raw.copy()
     a = Alignment().scaled_about(0, 0, 1.6, 1.6).moved(40, -30)
@@ -209,7 +209,7 @@ def test_roi_alignment_file_to_camera():
 
 
 def test_load_stack_and_display_range(tmp_path):
-    from dendritic_stim.calibration import display_range, load_stack
+    from expt_automation.calibration import display_range, load_stack
     a = (np.arange(5 * 30 * 40).reshape(5, 30, 40) % 1000).astype(np.uint16)
     np.save(tmp_path / "s.npy", a)
     st = load_stack(tmp_path / "s.npy")
@@ -227,7 +227,7 @@ def test_load_stack_and_display_range(tmp_path):
 
 
 def test_drawn_roi_shapes_and_camera_json(tmp_path):
-    from dendritic_stim.roi import (ROI, ellipse_poly, load_rois, rect_poly,
+    from expt_automation.roi import (ROI, ellipse_poly, load_rois, rect_poly,
                                     save_camera_rois)
     r = rect_poly(30, 20, 10, 5)                       # corners in any order
     assert np.allclose(r.min(axis=0), [10, 5]) and np.allclose(r.max(axis=0), [30, 20])
@@ -247,8 +247,8 @@ def test_drawn_roi_shapes_and_camera_json(tmp_path):
 def test_line_roi_outline():
     from PyQt5.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(["test"])  # noqa: F841
-    from dendritic_stim.gui.roi_align import stroke_outline
-    from dendritic_stim.roi import ROI
+    from expt_automation.gui.roi_align import stroke_outline
+    from expt_automation.roi import ROI
     pts = np.array([[10.0, 10], [60, 10], [60, 40]])       # 50 + 30 px long, bent
     out = stroke_outline(pts, 6)
     area = roi_mask(ROI("l", out), 100, 100).sum()
@@ -256,7 +256,7 @@ def test_line_roi_outline():
 
 
 def test_roi_sets():
-    from dendritic_stim.roi import format_roi_set, parse_roi_set
+    from expt_automation.roi import format_roi_set, parse_roi_set
     names = [str(i) for i in range(1, 13)] + ["D1", "D2", "D3", "D4", "x", "5b"]
     assert parse_roi_set("3-5,7-9", names) == ["3", "4", "5", "7", "8", "9"]
     assert parse_roi_set(" 7 , 3-4,4 ", names) == ["7", "3", "4"]      # no repeats

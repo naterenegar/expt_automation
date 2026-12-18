@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGr
                              QPushButton, QVBoxLayout, QWidget)
 
 from ..devices import DEVICE_NAMES, LABELS
-from ..recording import FILENAME_FIELDS, check_template
+from ..recording import Naming, check_template
 from .common import Lamp, dspin, ispin
 
 # settings that still matter when simulating (not greyed out)
@@ -74,14 +74,8 @@ class HardwarePanel(QWidget):
                                 "replaced by the recording file name (shell-quoted).\n"
                                 "The script must record until it gets Ctrl+C (SIGINT), "
                                 "then save and exit.")
-        self.eph_name = QLineEdit(s.ephys_filename)
-        self.eph_name.setToolTip("Fields: " + " ".join("{" + f + "}" for f in FILENAME_FIELDS)
-                                 + "\nPython format specs work, e.g. {index:03d}. "
-                                 "Use / for directories, e.g. {date}/c{index:03d}_roi-{roi} "
-                                 "(relative to the script's working directory, or start "
-                                 "with / or ~/).\nIn each part, characters other than "
-                                 "letters, digits, . _ , - become -.\n"
-                                 "{roi} is the condition's ROI set, written without D and with n for commas: D3-5,D7-9 -> 3-5n7-9")
+        self.naming = Naming()
+        self.eph_name = QLineEdit(self.naming.template())
         self.eph_preview = QLabel()
         self.eph_preview.setWordWrap(True)
         self.eph_name.textChanged.connect(self._preview_name)
@@ -203,7 +197,9 @@ class HardwarePanel(QWidget):
     def _apply_ephys(self):
         s = self.s
         s.ephys_host, s.ephys_command = self.eph_host.text().strip(), self.eph_cmd.text()
-        s.ephys_filename, s.ephys_ready_pattern = self.eph_name.text(), self.eph_ready.text()
+        if self.eph_name.isEnabled() and self.eph_name.text() != self.naming.template():
+            self.naming.set_template(self.eph_name.text())
+        s.ephys_ready_pattern = self.eph_ready.text()
         s.ephys_pre_s, s.ephys_post_s = self.eph_pre.value(), self.eph_post.value()
         s.ephys_stop_signal = self.eph_sig.currentText()
         s.ephys_stop_timeout_s = self.eph_stop_to.value()
@@ -216,12 +212,35 @@ class HardwarePanel(QWidget):
 
     def _preview_name(self):
         try:
-            ex = check_template(self.eph_name.text())
+            ex = check_template(self.eph_name.text(), self.naming)
             self.eph_preview.setStyleSheet("color: gray")
             self.eph_preview.setText(f"e.g. {ex}")
         except ValueError as exc:
             self.eph_preview.setStyleSheet("color: #c0392b")
             self.eph_preview.setText(str(exc))
+
+    def set_naming(self, naming):
+        """Use the experiment module's recording file names (None: generic names).
+
+        The template and its fields belong to the module, so the field follows it."""
+        own = naming is not None
+        self.naming = naming if own else Naming()
+        n = self.naming
+        self.eph_name.blockSignals(True)
+        self.eph_name.setText(n.template())
+        self.eph_name.blockSignals(False)
+        self.eph_name.setEnabled(own)
+        tip = ("Fields: " + " ".join("{" + f + "}" for f in n.fields)
+               + "\nPython format specs work, e.g. {index:03d}. "
+               "Use / for directories, e.g. {date}/c{index:03d} "
+               "(relative to the script's working directory, or start with / or ~/).\n"
+               "In each part, characters other than letters, digits, . _ , - become -.")
+        if getattr(n, "help", ""):
+            tip += "\n" + n.help
+        if not own:
+            tip = "The current experiment does not record per condition.\n" + tip
+        self.eph_name.setToolTip(tip)
+        self._preview_name()
 
     def _test_ephys(self):
         self.apply_ephys()

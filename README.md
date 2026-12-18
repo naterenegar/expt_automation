@@ -1,6 +1,14 @@
-# Dendritic Integration Automation (prototype)
+# Experiment Automation (prototype)
 
-A PyQt5 GUI for automating optogenetic ROI stimulation. It controls:
+A PyQt5 GUI for automating optogenetic ROI stimulation experiments. It has two parts:
+
+* **The core** connects, controls and coordinates the devices: stage, LED, DMD, ephys
+  recordings, ROIs, the camera → DMD calibration, Z-stacks and the status column.
+* **Experiment modules** add an experiment on top: its own tabs (e.g. a condition list and
+  a runner), its own settings and how its recordings are named. Pick one in the
+  **Experiment** menu; see [Experiment modules](#experiment-modules).
+
+The core controls:
 
 | Device | Interface | Module |
 |---|---|---|
@@ -20,16 +28,20 @@ real LED and stage while the DMD is switched off.
 
 ```
 pip install -r requirements.txt
-python -m dendritic_stim                      # per-device settings from last time
-python -m dendritic_stim --simulate           # simulate everything
-python -m dendritic_stim --simulate dmd ephys   # simulate only these; the rest is real
-python -m dendritic_stim --hardware           # everything real
-python -m dendritic_stim --no-connect         # start without connecting anything
+python -m expt_automation                      # per-device settings from last time
+python -m expt_automation --simulate           # simulate everything
+python -m expt_automation --simulate dmd ephys   # simulate only these; the rest is real
+python -m expt_automation --hardware           # everything real
+python -m expt_automation --no-connect         # start without connecting anything
+python -m expt_automation --experiment control_only   # start with this experiment module
+python -m expt_automation --experiment list    # list the experiment modules
 ```
 
-Settings are saved to `~/.dendritic_stim/settings.json`. That includes which devices are
-simulated and which were connected; those reconnect at the next startup. Each run writes a CSV
-log to `~/.dendritic_stim/logs/`, with a wall-clock `unix_time` for each condition start and
+Settings are saved to `~/.expt_automation/settings.json`. That includes which devices are
+simulated and which were connected; those reconnect at the next startup, and the
+experiment module used last. A settings file from before the rename
+(`~/.dendritic_stim/settings.json`) is taken over on the first start. Each run writes a CSV
+log to `~/.expt_automation/logs/`, with a wall-clock `unix_time` for each condition start and
 each DMD pulse.
 
 Tests: `pytest tests`.
@@ -38,6 +50,70 @@ Tests: `pytest tests`.
   connect/failure behaviour.
 - `test_core.py` covers the `.rgn` parsing, the coordinate maths, condition generation and a
   full simulated run.
+- `test_modules.py` covers module discovery, module settings, migration of an old settings
+  file and switching modules in the main window.
+
+## Experiment modules
+
+```
+expt_automation/
+  hardware/ devices.py config.py roi.py calibration.py recording.py ...   the core
+  gui/        core tabs: ROIs & DMD, DMD calibration, Stage & Z-stack, Hardware, status
+  experiments/
+    base.py            ExperimentModule, Rig (what the core gives a module)
+    dendritic/         Dendritic integration: Experiment + Sequences tabs
+    control_only/      Device control only: no experiment tabs
+```
+
+**Switching:** *Experiment* menu. The module's tabs come first, then the core's. Switching
+is refused while an experiment runs. Each module keeps its own settings; the choice is
+remembered.
+
+**Writing a module:** make a package `expt_automation/experiments/<name>/` whose
+`__init__.py` defines `MODULE`, a subclass of `ExperimentModule`. It is listed in the menu
+automatically. Details are in the docstring of `experiments/base.py`; `dendritic/` is the
+full example. In short:
+
+```python
+from dataclasses import dataclass
+from ..base import ExperimentModule
+
+@dataclass
+class MySettings:                  # saved under "modules": {"my_expt": {...}}
+    repeats: int = 5
+
+class MyModule(ExperimentModule):
+    name = "my_expt"               # stored in the settings: don't change it later
+    title = "My experiment"        # menu and window title
+    settings_cls = MySettings
+
+    def __init__(self, rig):
+        super().__init__(rig)      # self.s: this module's settings + the core's, one object
+        self.panel = MyPanel(self.s, rig)
+
+    def tabs(self):
+        return [(self.panel, "My experiment")]
+
+MODULE = MyModule
+```
+
+What a module gets in `rig`: `settings` (core), `mgr` (the device manager:
+`mgr.dev("led" | "dmd" | "stage" | "ephys")`), `recording` (one ephys recording per
+condition), `rois` (the ROIs & DMD tab: ROIs, DMD transform, `rois_changed`), `status`,
+`hardware` and `dmd_busy()` (e.g. a Z-stack is using the DMD).
+
+What a module tells the core:
+
+* `running(bool)`: while True, the core locks its own DMD/ROI/Z-stack/hardware controls and
+  the Experiment menu. `abort()` must stop a run (emergency stop); `can_close()` is asked
+  before switching modules or quitting.
+* `status_changed(html)`: the experiment paragraph in the status column.
+* `preview_rois` / `preview_active`: ROI outlines and highlights on the DMD preview.
+* `naming`: a `recording.Naming` subclass for the recording file names (the fields the
+  Hardware tab's *File name* template can use). Without it, recordings get generic names
+  and the field is disabled.
+* Connect core signals with `self.link(signal, slot)` so they are disconnected when the
+  module is unloaded.
 
 ## Architecture: why the GUI stays responsive
 
@@ -103,6 +179,9 @@ divider to resize the column. Window and column sizes are remembered between ses
   These controls are locked while an experiment runs.
 
 ## Workflow (tabs)
+
+Experiment and Sequences belong to the *Dendritic integration* module; the others are the
+core's and are there with every module.
 
 1. **Hardware**: one row per device. Tick *Simulate* or set its port, then *Connect*,
    *Reconnect* or *Disconnect* that device alone. Status lights for every device are in the
@@ -361,7 +440,7 @@ reports 0 devices, the error lists which DLLs from the SDK folder were actually 
 
 To test outside the GUI:
 
-    python -c "from dendritic_stim.hardware.mosaic import MosaicDMD; print(MosaicDMD(r'C:\Program Files\Andor Mosaic 3 SDK\sdk\atcore.dll').description)"
+    python -c "from expt_automation.hardware.mosaic import MosaicDMD; print(MosaicDMD(r'C:\Program Files\Andor Mosaic 3 SDK\sdk\atcore.dll').description)"
 
 ## Ephys recordings over SSH (Hardware tab → Ephys rig)
 
@@ -388,7 +467,9 @@ recording is stopped.
   shell-quoted file name. The script must record until it gets Ctrl+C (SIGINT), then save
   and exit. It runs in its own process group, and the stop signal goes to the whole group.
   It is escalated to SIGTERM, then SIGKILL, if the script hasn't exited after *Stop with … timeout*.
-* **File name:** a template filled per condition with
+* **File name:** a template filled per condition. It belongs to the experiment module (each
+  module keeps its own and decides the fields; the core's fields are
+  `{run_id} {date} {time} {index} {rep}`). With *Dendritic integration*:
   `{run_id} {date} {time} {index} {roi} {nm} {power} {trials} {pulse} {pulse_ms} {channel} {rep} {seq}`.
   * Format specs work (`{index:03d}`), and `2.5 %` is written `2p5`.
   * `{roi}` is the condition's ROI set, with commas written as `n` and letter prefixes of numbered ROIs dropped: `D3-5,D7-9` becomes `3-5n7-9`.
@@ -415,7 +496,7 @@ recording is stopped.
 * **Metadata dir** (optional): a folder on the ephys PC that also gets a copy of the metadata file.
 * **Test recording (3 s):** starts, stops and shows the script's output.
 
-**Metadata:** `~/.dendritic_stim/logs/<run_id>_recordings.json` is updated after every condition.
+**Metadata:** `~/.expt_automation/logs/<run_id>_recordings.json` is updated after every condition.
 It maps each recording file name to that recording's metadata:
 
 * the condition: ROI set and its member ROIs, wavelength, power, trials, LED channel;

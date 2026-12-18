@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from dendritic_stim import calibration as cal
-from dendritic_stim.roi import ROI, roi_mask
+from expt_automation import calibration as cal
+from expt_automation.roi import ROI, roi_mask
 
 W, H = 1280, 800
 

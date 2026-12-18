@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import QByteArray, QEvent, QObject, Qt, QTimer
-from PyQt5.QtWidgets import (QApplication, QBoxLayout, QFrame, QLabel, QMainWindow, QMessageBox,
-                             QScrollArea, QSplitter, QTabWidget, QWidget)
+from PyQt5.QtWidgets import (QAction, QActionGroup, QApplication, QBoxLayout, QFrame, QLabel,
+                             QMainWindow, QMessageBox, QScrollArea, QSplitter, QTabWidget,
+                             QWidget)
 
+from .. import experiments
 from ..devices import DEVICE_NAMES, DeviceManager
+from ..recording import Naming, SshRecording
 from .calibration_panel import CalibrationPanel
 from .dmd_panel import DmdPanel
-from .experiment_panel import ExperimentPanel
 from .hardware_panel import HardwarePanel
-from .sequence_panel import SequencePanel
-from ..recording import SshRecording
 from .stage_panel import StagePanel
 from .status_panel import StatusPanel
 
+APP_TITLE = "Experiment Automation"
 
 
 class MainWindow(QMainWindow):
@@ -21,7 +22,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.s = settings
         self.mgr = DeviceManager(settings)
-        self.setWindowTitle("Dendritic Integration Automation")
+        self.setWindowTitle(APP_TITLE)
         self._fit_to_screen()
 
         self.tabs = QTabWidget()
@@ -46,51 +47,43 @@ class MainWindow(QMainWindow):
         self.dmd_panel = DmdPanel(settings, self.mgr)
         self._stage_pos = None
         self.recording = SshRecording(settings, self.mgr, self._run_context)
-        self.exp_panel = ExperimentPanel(settings, self.mgr, self.dmd_panel, self.recording)
-        self.seq_panel = SequencePanel(settings, self.mgr, self.dmd_panel)
-        self.exp_panel.set_sequences(self.seq_panel)
         self.cal_panel = CalibrationPanel(settings, self.mgr)
         self.cal_panel.calibration_saved.connect(self.dmd_panel.calibration_changed)
         self.stage_panel = StagePanel(settings, self.mgr)
         self.hw_panel = HardwarePanel(settings, self.mgr)
         self.hw_panel.z_scale_changed.connect(self.stage_panel.set_z_scale)
         self.pages = {}
-        for panel, title in ((self.exp_panel, "Experiment"), (self.dmd_panel, "ROIs && DMD"),
-                             (self.seq_panel, "Sequences"),
+        # the core's tabs; the experiment module's tabs go in front of them
+        for panel, title in ((self.dmd_panel, "ROIs && DMD"),
                              (self.cal_panel, "DMD calibration"),
                              (self.stage_panel, "Stage && Z-stack"),
                              (self.hw_panel, "Hardware")):
             self._add_tab(panel, title)
         wrap_long_labels(self)
 
-        self.dmd_panel.rois_changed.connect(self.exp_panel.rois_updated)
-        self.dmd_panel.rois_changed.connect(self.seq_panel.rois_updated)
-        self.exp_panel.run_state_changed.connect(self._running)
-        self.exp_panel.dmd_busy = lambda: (
-            "A Z-stack is running (it uses the DMD)" if self.stage_panel._zworker else "")
         self.mgr.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.mgr.state_changed.connect(self._device_message)
 
         # status column
         sp = self.status_panel
         sp.stop_requested.connect(self.emergency_stop)
-        self.exp_panel.run_rois.connect(sp.preview.set_rois)
-        self.exp_panel.active_rois.connect(sp.preview.set_active)
         self.stage_panel.position_changed.connect(sp.set_position)
         self.stage_panel.position_changed.connect(
             lambda u, v, w: setattr(self, "_stage_pos", [round(u, 2), round(v, 2), round(w, 2)]))
-        # pre/post recording time is part of the run-time estimate
-        self.mgr.state_changed.connect(
-            lambda n: n == "ephys" and self.exp_panel._update_estimate())
-        for w in (self.hw_panel.eph_pre, self.hw_panel.eph_post):
-            w.valueChanged.connect(lambda *_: self.exp_panel._update_estimate())
-        self.exp_panel.status_changed.connect(sp.set_experiment)
         self.cal_panel.calibration_saved.connect(sp.calibration_changed)
         self.cal_panel.dmd_shown.connect(sp.note_dmd)
-        self.exp_panel._update_estimate()
 
-        self.exp_panel.rois_updated()
-        self.seq_panel.rois_updated()
+        # experiment module
+        self.rig = experiments.Rig(
+            settings, self.mgr, self.recording, self.dmd_panel, sp, self.hw_panel,
+            dmd_busy=lambda: ("A Z-stack is running (it uses the DMD)"
+                              if self.stage_panel._zworker else ""))
+        self.modules = experiments.available()
+        self.module = None
+        self._module_tabs = []
+        self._build_menu()
+        self.load_module(self._pick_module(settings.experiment), save=False)
+
         self.restore_layout()
         if autoconnect:   # after the window is shown; connecting happens on worker threads
             QTimer.singleShot(0, self._autoconnect)
@@ -101,6 +94,7 @@ class MainWindow(QMainWindow):
         cal = self.s.dmd_calibration or {}
         d = self.dmd_panel
         return {
+            "experiment": self.s.experiment,
             "stage_position_um": self._stage_pos,
             "calibration": {k: cal.get(k) for k in ("model", "rms", "saved") if k in cal},
             "roi_image": d._image_path or None,
@@ -110,7 +104,7 @@ class MainWindow(QMainWindow):
                           for f in list(d.files.values()) if f.get("path")},
         }
 
-    def _add_tab(self, panel, title):
+    def _add_tab(self, panel, title, index=-1):
         """Each tab scrolls if the window is smaller than the tab's content, so the
         window always fits the screen (small laptops, 125-150 % display scaling)."""
         sa = QScrollArea()
@@ -118,7 +112,7 @@ class MainWindow(QMainWindow):
         sa.setWidgetResizable(True)
         sa.setFrameShape(QFrame.NoFrame)
         self.pages[panel] = sa
-        self.tabs.addTab(sa, title)
+        self.tabs.insertTab(index, sa, title)
         if getattr(panel, "responsive", None) is not None:
             f = _Responsive(panel, sa)
             sa.viewport().installEventFilter(f)
@@ -182,18 +176,111 @@ class MainWindow(QMainWindow):
         if state == "error":
             self.statusBar().showMessage(f"{name} connection failed: {msg}", 15000)
 
+    # ------------------------------------------------------------ experiment modules
+    def _pick_module(self, name):
+        if name in self.modules:
+            return name
+        if experiments.DEFAULT in self.modules:
+            return experiments.DEFAULT
+        return next(iter(self.modules), None)
+
+    def _build_menu(self):
+        menu = self.menuBar().addMenu("&Experiment")
+        self._module_actions = {}
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        for name, cls in self.modules.items():
+            act = QAction(cls.title or name, self, checkable=True)
+            if cls.description:
+                act.setStatusTip(cls.description)
+                act.setToolTip(cls.description)
+            act.triggered.connect(lambda _=False, n=name: self.switch_module(n))
+            group.addAction(act)
+            menu.addAction(act)
+            self._module_actions[name] = act
+        menu.setToolTipsVisible(True)
+
+    def switch_module(self, name):
+        """Unload the current experiment module and load another (refused while it runs
+        or if it doesn't want to close). Returns True if `name` is loaded afterwards."""
+        if self.module is not None and self.module.name == name:
+            return True
+        if self.module is not None:
+            if self.module.is_running():
+                QMessageBox.information(self, "Experiment",
+                                        "Stop the running experiment before switching.")
+                self._check_action()
+                return False
+            if not self.module.can_close(self):
+                self._check_action()
+                return False
+        self.load_module(name)
+        return True
+
+    def unload_module(self):
+        m = self.module
+        if m is None:
+            return
+        current = self.tabs.currentWidget()
+        for panel in self._module_tabs:
+            sa = self.pages.pop(panel)
+            self.tabs.removeTab(self.tabs.indexOf(sa))
+            sa.deleteLater()
+        self._module_tabs = []
+        m.close()
+        m.deleteLater()
+        self.module = None
+        self._running(False)
+        self.status_panel.set_experiment("<b>Idle</b>")
+        self.status_panel.preview.set_rois(None)
+        if current is not None and self.tabs.indexOf(current) < 0:
+            self.tabs.setCurrentIndex(0)
+
+    def load_module(self, name, save=True):
+        self.unload_module()
+        cls = self.modules.get(name)
+        if cls is None:
+            self.recording.naming = Naming()
+            self.hw_panel.set_naming(None)
+            self._check_action()
+            return
+        m = cls(self.rig)
+        self.module = m
+        for i, (panel, title) in enumerate(m.tabs()):
+            self._add_tab(panel, title, index=i)
+            wrap_long_labels(panel)
+            self._module_tabs.append(panel)
+        m.running.connect(self._running)
+        m.status_changed.connect(self.status_panel.set_experiment)
+        m.preview_rois.connect(self.status_panel.preview.set_rois)
+        m.preview_active.connect(self.status_panel.preview.set_active)
+        self.recording.naming = m.naming or Naming()
+        self.hw_panel.set_naming(m.naming)
+        self.tabs.setCurrentIndex(0)
+        self.setWindowTitle(f"{APP_TITLE} — {m.title or m.name}")
+        self._check_action()
+        if save and self.s.experiment != m.name:
+            self.s.experiment = m.name
+            self.s.save()
+        elif not save:
+            self.s.experiment = m.name
+
+    def _check_action(self):
+        for n, act in self._module_actions.items():
+            act.setChecked(self.module is not None and n == self.module.name)
+
     def _running(self, running):
         self.dmd_panel.set_locked(running)
-        self.seq_panel.set_locked(running, {c.seq for c in self.exp_panel.model.conds
-                                            if c.seq})
         self.cal_panel.set_locked(running)
         self.stage_panel.set_dmd_busy(running)
         self.hw_panel.set_busy(running)
         self.status_panel.set_locked(running)
+        for act in getattr(self, "_module_actions", {}).values():
+            act.setEnabled(not running)
 
     def emergency_stop(self):
-        if self.exp_panel.runner is not None:
-            self.exp_panel.runner.abort()
+        if self.module is not None:
+            self.module.abort()
         self.mgr.emergency_stop()
         self.status_panel.led.arm(False)
         self.status_panel.note_dmd("blank")
@@ -212,14 +299,9 @@ class MainWindow(QMainWindow):
                 if self.dmd_panel.unsaved_drawn:     # save dialog cancelled
                     ev.ignore()
                     return
-        if self.exp_panel.runner is not None:
-            if QMessageBox.question(self, "Quit", "An experiment is running. Abort and quit?") \
-                    != QMessageBox.Yes:
-                ev.ignore()
-                return
-            self.exp_panel.runner.abort()
-            if getattr(self.exp_panel, "_thread", None) is not None:
-                self.exp_panel._thread.wait(5000)
+        if self.module is not None and not self.module.can_close(self):
+            ev.ignore()
+            return
         self.s.window_geometry = bytes(self.saveGeometry().toHex()).decode()
         self.s.window_splitter = bytes(self.split.saveState().toHex()).decode()
         self.s.save()

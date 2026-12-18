@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from dendritic_stim.sequence import (FALL, RISE, ConstraintError, Sequence,  # noqa: E402
+from expt_automation.experiments.dendritic.sequence import (FALL, RISE, ConstraintError, Sequence,  # noqa: E402
                                      compile_sequences, sweep_label)
 
 
@@ -105,7 +105,7 @@ def test_segments_and_compile():
 
 def test_sim_dmd_plays_sequence_frames():
     import time
-    from dendritic_stim.hardware.mosaic import SequenceEvent, SimMosaicDMD
+    from expt_automation.hardware.mosaic import SequenceEvent, SimMosaicDMD
     d = SimMosaicDMD()
     m = [np.full((800, 1280), i, np.uint8) for i in range(3)]
     d.upload_frames(m)
@@ -119,7 +119,7 @@ def test_sim_dmd_plays_sequence_frames():
 
 
 def test_min_dt():
-    from dendritic_stim.sequence import legal_shift
+    from expt_automation.experiments.dendritic.sequence import legal_shift
     s, a, b, pa, pb = two_pulse()                     # edges 0, 10, 15, 25
     assert s.short_segments(0.1) == [] and s.check(0.1) == ""
     s.drag_edge((pa.id, FALL), 14.95)                 # 0.05 ms before b rises
@@ -135,11 +135,11 @@ def test_runner_plays_sequence_conditions(tmp_path):
     """Sequence conditions: patterns + events uploaded once, overlap mode, sweep values."""
     from PyQt5.QtCore import QEventLoop, QTimer
     from PyQt5.QtWidgets import QApplication
-    from dendritic_stim.experiment import Condition, ExperimentRunner, TimingParams
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.recording import RecordingControl
-    from dendritic_stim.roi import load_rois
+    from expt_automation.experiments.dendritic.experiment import Condition, ExperimentRunner, TimingParams
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.recording import RecordingControl
+    from expt_automation.roi import load_rois
 
     global _APP
     _APP = QApplication.instance() or QApplication([])
@@ -197,10 +197,10 @@ def test_dmd_timed_conditions(overlap):
     The LED is switched once per condition, never during the trials."""
     from PyQt5.QtCore import QEventLoop, QTimer
     from PyQt5.QtWidgets import QApplication
-    from dendritic_stim.experiment import Condition, ExperimentRunner, TimingParams
-    from dendritic_stim.hardware.coolled import SimCoolLED
-    from dendritic_stim.hardware.mosaic import SimMosaicDMD
-    from dendritic_stim.roi import ROI
+    from expt_automation.experiments.dendritic.experiment import Condition, ExperimentRunner, TimingParams
+    from expt_automation.hardware.coolled import SimCoolLED
+    from expt_automation.hardware.mosaic import SimMosaicDMD
+    from expt_automation.roi import ROI
     global _APP
     _APP = QApplication.instance() or QApplication([])
     sq = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], float)
@@ -243,7 +243,7 @@ def test_dmd_timed_conditions(overlap):
 
 
 def test_fit_events_splits_long_dark():
-    from dendritic_stim.hardware.mosaic import SequenceEvent, fit_events
+    from expt_automation.hardware.mosaic import SequenceEvent, fit_events
     ev = [SequenceEvent(0, exposure_s=0.01), SequenceEvent(1, exposure_s=25.0)]
     for overlap in (True, False):
         out = fit_events(ev, overlap, (1e-4, 10.0), (2e-5, 10.0))
@@ -293,8 +293,8 @@ def test_swept_pair_uploads_within_dmd_limits(overlap):
     """Two 10 ms pulses, rising-edge constraint swept -10:2.5:10 ms (the reported case:
     a gap of 0 was refused with AT_ERR_OUTOFRANGE)."""
     import threading
-    from dendritic_stim.experiment import parse_power_list
-    from dendritic_stim.hardware.mosaic import MosaicDMD, SequenceEvent
+    from expt_automation.experiments.dendritic.experiment import parse_power_list
+    from expt_automation.hardware.mosaic import MosaicDMD, SequenceEvent
     s = Sequence("pair")
     a, b = s.add_track("1"), s.add_track("2")
     pa = s.add_pulse(a.id, 0, 10)
@@ -324,7 +324,7 @@ def test_swept_pair_uploads_within_dmd_limits(overlap):
 
 
 def test_fit_events_errors():
-    from dendritic_stim.hardware.mosaic import DeviceError, SequenceEvent, fit_events
+    from expt_automation.hardware.mosaic import DeviceError, SequenceEvent, fit_events
     ev = [SequenceEvent(0, exposure_s=1e-4, gap_s=0.0)]
     assert fit_events(ev, True, (1e-4, 1), (2e-5, 1))[0].gap_s == 2e-5
     with pytest.raises(DeviceError, match="overlap"):        # no room for the gap

@@ -1,19 +1,30 @@
-"""Persistent application settings (saved as JSON next to the user's home dir)."""
+"""Persistent settings of the core program (saved as JSON in the user's home dir).
+
+Only device, layout and other lab-wide settings live here. Each experiment module keeps
+its own settings (a dataclass of its own) under Settings.modules[<module name>]; see
+experiments/base.py. Keys from older settings files that no field knows are kept in
+Settings.legacy, so a module can pick up its old values once.
+"""
 from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-CONFIG_PATH = Path.home() / ".dendritic_stim" / "settings.json"
-
-
-_OLD_EPHYS_FILENAMES = ("{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{trials}x",
-                        "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}_{trials}x")
+APP_DIR = Path.home() / ".expt_automation"
+CONFIG_PATH = APP_DIR / "settings.json"
+LOG_DIR = APP_DIR / "logs"
+# before the split into core + experiment modules the program was "dendritic_stim"
+OLD_CONFIG_PATH = Path.home() / ".dendritic_stim" / "settings.json"
 
 
 @dataclass
 class Settings:
+    # --- experiment modules ---
+    experiment: str = "dendritic"         # the module shown (Experiment menu)
+    modules: dict = field(default_factory=dict)   # {module name: its settings dict}
+    legacy: dict = field(default_factory=dict)    # unknown keys of an older settings file
+
     # --- per-device simulation / auto-connect at startup ---
     sim: dict = field(default_factory=lambda: {"stage": True, "led": True, "dmd": True,
                                                "ephys": True})
@@ -36,14 +47,6 @@ class Settings:
     # last wavelengths reported by the LED (internal channel -> nm), so experiments can
     # be planned while the LED is off
     led_wavelengths: dict = field(default_factory=dict)
-    gen_powers: dict = field(default_factory=lambda: {"470": "1, 3, 5, 10, 20, 40"})
-    # ROI sequences (Sequences tab): {name: Sequence.to_dict()}
-    sequences: dict = field(default_factory=dict)
-    seq_overlap: bool = True              # DMD OverlapMode: no mirrors-off time between frames
-    seq_min_dt_ms: float = 0.1            # shortest stretch between edges (≥ DMD minimum)
-    seq_pulse_ms: float = 10.0            # width of new pulses
-    gen_singles: bool = False             # also one condition per checked ROI on its own
-    gen_roi_groups: str = ""              # "3-5,7-9; 12" (empty: each checked ROI alone)
 
     # --- Andor Mosaic 3 DMD ---
     # camera -> DMD calibration (Calibration tab): {"matrix": 3x3, "model", "rms", ...}
@@ -63,9 +66,8 @@ class Settings:
     ephys_ssh: str = "ssh"                # ssh client (OpenSSH; on Windows: ssh.exe)
     # recording command run on the ephys PC; {filename} is replaced (shell-quoted)
     ephys_command: str = "python3 ~/record.py {filename}"
-    # recording file name per condition; fields: run_id date time index roi nm power
-    # trials pulse_ms channel
-    ephys_filename: str = "{date}_{time}_c{index:03d}_roi-{roi}_{nm}nm_{power}pct_{pulse}{seq}_{trials}x"
+    # (the recording file name template belongs to the experiment module: its fields
+    # depend on the experiment)
     ephys_ready_pattern: str = ""         # regex in the script's output meaning "recording"
     ephys_ready_timeout_s: float = 30.0
     ephys_pre_s: float = 2.0              # recording before the first pulse
@@ -74,12 +76,6 @@ class Settings:
     ephys_stop_timeout_s: float = 30.0    # wait for the script to finish its file
     ephys_remote_meta_dir: str = ""       # also copy the metadata JSON here (ephys PC)
 
-    # --- experiment timing defaults ---
-    pulse_ms: float = 10.0                # DMD exposure per trial
-    iti_s: float = 2.0                    # inter-trial interval
-    inter_condition_s: float = 5.0        # pause between conditions
-    led_settle_s: float = 0.2             # wait after changing LED state
-
     # --- z-stack defaults ---
     zstack_bottom_um: float = -20.0
     zstack_top_um: float = 20.0
@@ -87,12 +83,17 @@ class Settings:
     zstack_dwell_s: float = 0.2           # wait at each plane before the light
     zstack_exposure_ms: float = 50.0      # white DMD mask per plane (triggers the camera)
 
-    def save(self, path: Path = CONFIG_PATH) -> None:
+    def save(self, path: Path | None = None) -> None:
+        path = path or CONFIG_PATH
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(asdict(self), indent=2))
 
     @classmethod
-    def load(cls, path: Path = CONFIG_PATH) -> "Settings":
+    def load(cls, path: Path | None = None) -> "Settings":
+        if path is None:
+            path = CONFIG_PATH
+            if not path.exists() and OLD_CONFIG_PATH.exists():
+                path = OLD_CONFIG_PATH          # first start after the rename: take it over
         if not path.exists():
             return cls()
         try:
@@ -101,12 +102,12 @@ class Settings:
             return cls()
         known = {f.name for f in fields(cls)}
         s = cls(**{k: v for k, v in raw.items() if k in known})
+        s.legacy = {**(raw.get("legacy") or {}),
+                    **{k: v for k, v in raw.items() if k not in known}}
         d = cls()
         if raw.get("stage_um_per_unit_z") == 1.0:
             # old default (1 µm / step) was wrong for the focus drive (50 steps / µm)
             s.stage_um_per_unit_z = d.stage_um_per_unit_z
-        if raw.get("ephys_filename") in _OLD_EPHYS_FILENAMES:
-            s.ephys_filename = d.ephys_filename     # an old default: upgrade it
         for attr in ("sim", "autoconnect"):   # fill in devices missing from old files
             merged = dict(getattr(d, attr))
             merged.update({k: v for k, v in (getattr(s, attr) or {}).items()

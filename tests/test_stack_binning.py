@@ -9,9 +9,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from dendritic_stim.calibration import (ImageSequence, display_range, load_stack,  # noqa
+from expt_automation.calibration import (ImageSequence, display_range, load_stack,  # noqa
                                         max_projection, sequence_files)
-from dendritic_stim.imgmeta import frame_map, parse_description, read_camera_frame  # noqa
+from expt_automation.imgmeta import frame_map, parse_description, read_camera_frame  # noqa
 
 tifffile = pytest.importorskip("tifffile")
 
@@ -86,9 +86,9 @@ def test_folder_size_mismatch(tmp_path):
 
 def _panel(tmp_path, cal_binning):
     from PyQt5.QtWidgets import QApplication
-    from dendritic_stim.config import Settings
-    from dendritic_stim.devices import DeviceManager
-    from dendritic_stim.gui.dmd_panel import DmdPanel
+    from expt_automation.config import Settings
+    from expt_automation.devices import DeviceManager
+    from expt_automation.gui.dmd_panel import DmdPanel
     global _APP
     _APP = QApplication.instance() or QApplication([])
     s = Settings()
@@ -112,7 +112,7 @@ def test_binned_stack_is_scaled_onto_calibration_pixels(tmp_path):
     p.bin_spin.setValue(4)
     assert p.image_to_camera() == (4.0, 0.0, 0.0)
     # saved drawn ROIs are converted when the calibration's binning changes
-    from dendritic_stim.roi import load_rois, save_camera_rois
+    from expt_automation.roi import load_rois, save_camera_rois
     f = tmp_path / "d.json"
     save_camera_rois(p.camera_rois(), f, "", p.cal_frame())
     q = _panel(tmp_path, cal_binning=2)
@@ -124,7 +124,7 @@ def test_right_click_finishes_polygon(tmp_path):
     from PyQt5.QtCore import QPoint, Qt
     from PyQt5.QtTest import QTest
     from PyQt5.QtWidgets import QApplication
-    from dendritic_stim.gui.roi_align import RoiAlignView
+    from expt_automation.gui.roi_align import RoiAlignView
     global _APP
     _APP = QApplication.instance() or QApplication([])
     v = RoiAlignView()

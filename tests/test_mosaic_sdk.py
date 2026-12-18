@@ -11,8 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dendritic_stim.hardware.mosaic import MosaicDMD  # noqa: E402
-from dendritic_stim.hardware.serial_port import DeviceError  # noqa: E402
+from expt_automation.hardware.mosaic import MosaicDMD  # noqa: E402
+from expt_automation.hardware.serial_port import DeviceError  # noqa: E402
 
 if os.name == "nt" or not shutil.which("gcc"):
     pytest.skip("needs gcc (Linux/macOS)", allow_module_level=True)

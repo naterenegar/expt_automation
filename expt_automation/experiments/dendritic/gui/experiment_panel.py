@@ -15,11 +15,11 @@ from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialo
 from ..experiment import (Condition, ExperimentRunner, TimingParams, condition_duration,
                           estimate_runtime, fmt_duration, generate_conditions,
                           load_conditions, parse_power_list, save_conditions)
-from ..devices import LABELS
-from ..hardware.coolled import lines_by_wavelength
-from ..recording import RecordingControl
-from ..roi import format_roi_set, parse_roi_set, to_dmd
-from .common import dspin, ispin, start_worker
+from expt_automation.devices import LABELS
+from expt_automation.hardware.coolled import lines_by_wavelength
+from expt_automation.recording import RecordingControl
+from expt_automation.roi import format_roi_set, parse_roi_set, to_dmd
+from expt_automation.gui.common import dspin, ispin, start_worker
 
 COLS = ["#", "ROI", "Wavelength", "Power (%)", "Trials", "Duration", "Status"]
 

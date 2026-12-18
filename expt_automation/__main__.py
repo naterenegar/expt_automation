@@ -1,10 +1,13 @@
 """Entry point:
 
-    python -m dendritic_stim                 use the per-device settings from last time
-    python -m dendritic_stim --simulate      simulate every device
-    python -m dendritic_stim --hardware      real hardware for every device
-    python -m dendritic_stim --simulate dmd cam   simulate just these (others real)
-    python -m dendritic_stim --no-connect    start without connecting anything
+    python -m expt_automation                 use the per-device settings from last time
+    python -m expt_automation --simulate      simulate every device
+    python -m expt_automation --hardware      real hardware for every device
+    python -m expt_automation --simulate dmd led   simulate just these (others real)
+    python -m expt_automation --no-connect    start without connecting anything
+    python -m expt_automation --experiment control_only   start with this experiment
+                                              module (default: the one used last time;
+                                              --experiment list prints them)
 """
 from __future__ import annotations
 
@@ -46,9 +49,21 @@ def main(argv=None):
                 settings.sim.setdefault(n, False)
                 if n not in names:
                     settings.sim[n] = False
+    if "--experiment" in args:
+        i = args.index("--experiment")
+        name = args[i + 1] if i + 1 < len(args) else "list"
+        from . import experiments
+        mods = experiments.available()
+        if name not in mods:
+            if name != "list":
+                print(f"Unknown experiment module {name!r}.")
+            for n, cls in mods.items():
+                print(f"  {n:16s} {cls.title}")
+            return 0 if name == "list" else 2
+        settings.experiment = name
     enable_high_dpi()
     app = QApplication(argv)
-    app.setApplicationName("Dendritic Integration Automation")
+    app.setApplicationName("Experiment Automation")
     win = MainWindow(settings, autoconnect="--no-connect" not in args)
     win.show()
     return app.exec_()
